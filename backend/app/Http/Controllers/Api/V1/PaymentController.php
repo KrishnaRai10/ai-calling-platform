@@ -13,9 +13,11 @@ use App\Models\PaymentGateway;
 use App\Models\WebhookEvent;
 use App\Services\AuditLogger;
 use App\Services\StripeGatewayService;
+use App\Services\WebhookProcessorService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
+use Stripe\Event as StripeEvent;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
 
@@ -23,6 +25,7 @@ class PaymentController extends Controller
 {
     public function __construct(
         private readonly StripeGatewayService $stripe,
+        private readonly WebhookProcessorService $webhookProcessor,
         private readonly AuditLogger $audit,
     ) {}
 
@@ -172,5 +175,101 @@ class PaymentController extends Controller
             ->paginate($perPage);
 
         return response()->json($logs);
+    }
+
+    public function showPublicCheckout(Request $request, PackagePurchase $purchase): JsonResponse
+    {
+        $sessionId = (string) $request->query('session_id', '');
+        if ($sessionId === '' || $purchase->stripe_checkout_session_id !== $sessionId) {
+            return response()->json([
+                'message' => 'Invalid or expired checkout link.',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        $purchase->load([
+            'organization:id,name,email',
+            'package:id,name,description,credits,price_cents,currency',
+        ]);
+
+        return response()->json([
+            'data' => [
+                'id' => $purchase->id,
+                'status' => $purchase->status->value,
+                'amount_cents' => $purchase->amount_cents,
+                'currency' => $purchase->currency,
+                'credits_awarded' => (float) $purchase->credits_awarded,
+                'checkout_session_id' => $purchase->stripe_checkout_session_id,
+                'paid_at' => $purchase->paid_at,
+                'organization' => [
+                    'id' => $purchase->organization?->id,
+                    'name' => $purchase->organization?->name,
+                    'email' => $purchase->organization?->email,
+                ],
+                'package' => [
+                    'id' => $purchase->package?->id,
+                    'name' => $purchase->package?->name,
+                    'description' => $purchase->package?->description,
+                ],
+            ],
+        ]);
+    }
+
+    public function completePublicCheckout(Request $request, PackagePurchase $purchase): JsonResponse
+    {
+        $validated = $request->validate([
+            'session_id' => ['required', 'string'],
+            'customer_email' => ['required', 'email', 'max:255'],
+            'cardholder_name' => ['required', 'string', 'max:255'],
+            'card_number' => ['required', 'string', 'min:12', 'max:24'],
+            'card_expiry' => ['required', 'string', 'max:10'],
+            'card_cvc' => ['required', 'string', 'min:3', 'max:4'],
+        ]);
+
+        if ($purchase->stripe_checkout_session_id !== $validated['session_id']) {
+            return response()->json([
+                'message' => 'Invalid or expired checkout session.',
+            ], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+
+        if ($purchase->status === PurchaseStatus::COMPLETED) {
+            return response()->json([
+                'status' => 'already_processed',
+                'message' => 'This payment link has already been completed.',
+                'data' => $purchase->fresh(['organization:id,name,wallet_balance', 'package:id,name']),
+            ]);
+        }
+
+        $eventId = 'evt_checkout_'.$purchase->id.'_'.substr(sha1($validated['session_id']), 0, 12);
+        $paymentIntentId = 'pi_sim_'.substr(sha1($validated['session_id'].'|'.$purchase->id), 0, 16);
+
+        $payloadArray = [
+            'id' => $eventId,
+            'object' => 'event',
+            'type' => 'checkout.session.completed',
+            'data' => [
+                'object' => [
+                    'id' => $validated['session_id'],
+                    'payment_intent' => $paymentIntentId,
+                    'customer_email' => $validated['customer_email'],
+                    'metadata' => [
+                        'purchase_id' => (string) $purchase->id,
+                        'organization_id' => (string) $purchase->organization_id,
+                        'package_id' => (string) $purchase->package_id,
+                        'cardholder_name' => $validated['cardholder_name'],
+                        'card_last4' => substr(preg_replace('/\D+/', '', $validated['card_number']), -4),
+                    ],
+                ],
+            ],
+        ];
+
+        $rawPayload = json_encode($payloadArray, JSON_THROW_ON_ERROR);
+        $event = StripeEvent::constructFrom($payloadArray);
+        $result = $this->webhookProcessor->handleStripeEvent($event, $rawPayload);
+
+        return response()->json([
+            'status' => $result['status'] ?? 'processed',
+            'message' => 'Payment completed and credits added to organization wallet.',
+            'data' => $purchase->fresh(['organization:id,name,wallet_balance', 'package:id,name']),
+        ]);
     }
 }

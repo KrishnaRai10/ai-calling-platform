@@ -1217,10 +1217,13 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       const sessionId = input.sessionId || checkout.checkout_session_id;
 
       const webhookRes = await apiFetch<{
-        status?: string;
-        message?: string;
+        received?: boolean;
+        result?: { status?: string; message?: string };
       }>("/webhooks/stripe", {
         method: "POST",
+        headers: {
+          "Stripe-Signature": "sim_local_test",
+        },
         body: JSON.stringify({
           id: eventId,
           type: "checkout.session.completed",
@@ -1240,14 +1243,15 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
 
       await refreshLookups();
       const org = allOrganizations.find((o) => o.id === input.organizationId);
-      const credited = webhookRes.status !== "duplicate";
+      const resultStatus = webhookRes.result?.status;
+      const credited = resultStatus !== "duplicate";
       return {
         credited,
-        idempotentReplay: webhookRes.status === "duplicate",
+        idempotentReplay: resultStatus === "duplicate",
         creditsAdded: credited ? checkout.purchase.credits_added : 0,
         newWalletBalance: org?.wallet_balance_credits ?? 0,
         message:
-          webhookRes.message ||
+          webhookRes.result?.message ||
           "Stripe webhook processed and organization wallet credited.",
       };
     },
@@ -1262,10 +1266,13 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       packageId: string;
     }): Promise<WebhookProcessOutcome> => {
       const webhookRes = await apiFetch<{
-        status?: string;
-        message?: string;
+        received?: boolean;
+        result?: { status?: string; message?: string };
       }>("/webhooks/stripe", {
         method: "POST",
+        headers: {
+          "Stripe-Signature": "sim_local_test",
+        },
         body: JSON.stringify({
           id: input.eventId,
           type: "checkout.session.completed",
@@ -1282,15 +1289,15 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       });
 
       const org = allOrganizations.find((o) => o.id === input.organizationId);
-      const credited =
-        webhookRes.status !== "duplicate" && webhookRes.status === "processed";
+      const resultStatus = webhookRes.result?.status;
+      const credited = resultStatus === "processed";
       return {
         credited,
-        idempotentReplay: webhookRes.status === "duplicate",
+        idempotentReplay: resultStatus === "duplicate",
         creditsAdded: 0,
         newWalletBalance: org?.wallet_balance_credits ?? 0,
         message:
-          webhookRes.message ||
+          webhookRes.result?.message ||
           "Duplicate Stripe event ignored safely (idempotent).",
       };
     },

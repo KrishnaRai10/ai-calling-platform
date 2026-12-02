@@ -115,14 +115,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const [mobileOpen, setMobileOpen] = useState(false);
 
+  const isPublicRoute =
+    pathname === "/login" || pathname.startsWith("/checkout");
+
   useEffect(() => {
-    if (!authLoading && !currentUser && pathname !== "/login") {
+    if (!authLoading && !currentUser && !isPublicRoute) {
       router.replace("/login");
     }
-  }, [authLoading, currentUser, pathname, router]);
+  }, [authLoading, currentUser, isPublicRoute, router]);
 
-  // Login page renders standalone without sidebar chrome
-  if (pathname === "/login") {
+  // Public pages (login & shareable checkout) render standalone without sidebar chrome
+  if (isPublicRoute) {
     return <>{children}</>;
   }
 

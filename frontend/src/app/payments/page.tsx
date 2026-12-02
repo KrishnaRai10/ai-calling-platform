@@ -4,7 +4,9 @@ import React, { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   CheckCircle2,
+  Copy,
   CreditCard,
+  ExternalLink,
   KeyRound,
   Lock,
   RefreshCw,
@@ -40,7 +42,7 @@ function PaymentsContent() {
     packages,
     gatewayConfig,
     fetchPurchases,
-    simulateStripeWebhook,
+    createStripeCheckout,
     replayStripeWebhook,
     updateGatewayKeys,
   } = usePlatform();
@@ -58,9 +60,11 @@ function PaymentsContent() {
     activePackages[1]?.id ?? activePackages[0]?.id ?? ""
   );
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [creatingCheckout, setCreatingCheckout] = useState(false);
   const [pendingSession, setPendingSession] = useState<{
     sessionId: string;
-    eventId: string;
+    checkoutUrl: string;
+    purchaseId: string;
   } | null>(null);
   const [webhookLogs, setWebhookLogs] = useState<WebhookTestLog[]>([]);
 
@@ -110,50 +114,50 @@ function PaymentsContent() {
   const selectedOrg = activeOrgs.find((o) => o.id === selectedOrgId);
   const selectedPkg = activePackages.find((p) => p.id === selectedPkgId);
 
-  const openStripeCheckout = () => {
-    const suffix = `${Date.now().toString(36)}_${Math.random()
-      .toString(36)
-      .slice(2, 6)}`;
-    setPendingSession({
-      sessionId: `cs_test_${suffix}`,
-      eventId: `evt_test_${suffix}`,
-    });
-    setCheckoutOpen(true);
-  };
-
-  const handleConfirmTestPayment = async () => {
-    if (!pendingSession || !selectedOrg || !selectedPkg) return;
+  const openStripeCheckout = async () => {
+    if (!selectedOrg || !selectedPkg) return;
+    setCreatingCheckout(true);
     try {
-      const outcome = await simulateStripeWebhook({
+      const res = await createStripeCheckout({
         organizationId: selectedOrg.id,
         packageId: selectedPkg.id,
-        eventId: pendingSession.eventId,
-        sessionId: pendingSession.sessionId,
       });
-      setWebhookLogs((prev) => [
-        {
-          timestamp: new Date().toISOString(),
-          eventId: pendingSession.eventId,
-          sessionId: pendingSession.sessionId,
-          organizationId: selectedOrg.id,
-          packageId: selectedPkg.id,
-          credited: outcome.credited,
-          idempotentReplay: outcome.idempotentReplay,
-          message: outcome.message,
-        },
-        ...prev,
-      ]);
-      setCheckoutOpen(false);
+      setPendingSession({
+        sessionId: res.checkout_session_id,
+        checkoutUrl: res.checkout_url,
+        purchaseId: res.purchase.id,
+      });
       setReloadTick((t) => t + 1);
+      setCheckoutOpen(true);
       notify({
-        title: "Stripe Test Checkout Completed",
-        description: outcome.message,
+        title: "Shareable Payment Link Created",
+        description: "Share the checkout link with the organization to complete payment.",
         variant: "success",
       });
     } catch (err) {
       notify({
-        title: "Webhook failed",
+        title: "Failed to create checkout link",
         description: (err as Error).message,
+        variant: "error",
+      });
+    } finally {
+      setCreatingCheckout(false);
+    }
+  };
+
+  const handleCopyCheckoutLink = async () => {
+    if (!pendingSession?.checkoutUrl) return;
+    try {
+      await navigator.clipboard.writeText(pendingSession.checkoutUrl);
+      notify({
+        title: "Payment link copied",
+        description: "Share this link with the organization to pay.",
+        variant: "success",
+      });
+    } catch {
+      notify({
+        title: "Copy failed",
+        description: "Please copy the URL manually from the input field.",
         variant: "error",
       });
     }
@@ -315,11 +319,14 @@ function PaymentsContent() {
               {canCheckout && (
                 <button
                   type="button"
+                  disabled={creatingCheckout}
                   onClick={openStripeCheckout}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-700 transition"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-700 disabled:opacity-60 transition"
                 >
                   <Zap className="h-3.5 w-3.5" />
-                  Launch Stripe Test Checkout
+                  {creatingCheckout
+                    ? "Creating Payment Link..."
+                    : "Pay via Stripe (Create Link)"}
                 </button>
               )}
             </div>
@@ -510,12 +517,12 @@ function PaymentsContent() {
         />
       </div>
 
-      {/* Simulated Stripe Checkout Modal */}
+      {/* Shareable Stripe Checkout Link Modal */}
       <Modal
         open={checkoutOpen}
         onClose={() => setCheckoutOpen(false)}
-        title="Stripe Checkout (Test Mode Simulation)"
-        subtitle="Simulates hosted Stripe Checkout session + signed webhook callback."
+        title="Shareable Stripe Checkout Link"
+        subtitle="Send this link to the organization to enter their billing & card details and complete payment."
       >
         {selectedOrg && selectedPkg && pendingSession && (
           <div className="space-y-4 text-xs">
@@ -535,16 +542,38 @@ function PaymentsContent() {
                 </span>
               </div>
               <div className="flex justify-between border-t border-slate-200 dark:border-slate-800 pt-2">
-                <span className="font-semibold">Total Due (Test Card 4242)</span>
+                <span className="font-semibold">Total Due</span>
                 <span className="text-sm font-bold font-mono">
                   {formatCurrency(selectedPkg.price_usd)}
                 </span>
               </div>
             </div>
 
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium">
+                Shareable Payment Link (Status: Pending)
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={pendingSession.checkoutUrl}
+                  className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono text-[11px]"
+                />
+                <button
+                  type="button"
+                  onClick={handleCopyCheckoutLink}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  Copy
+                </button>
+              </div>
+            </div>
+
             <div className="rounded-xl bg-indigo-50/70 dark:bg-indigo-500/10 p-3 font-mono text-[11px] text-indigo-800 dark:text-indigo-300 space-y-1">
+              <p>purchase_id: #{pendingSession.purchaseId}</p>
               <p>session_id: {pendingSession.sessionId}</p>
-              <p>webhook_event: {pendingSession.eventId}</p>
             </div>
 
             <div className="flex justify-end gap-2">
@@ -553,16 +582,17 @@ function PaymentsContent() {
                 onClick={() => setCheckoutOpen(false)}
                 className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 font-semibold"
               >
-                Cancel
+                Close
               </button>
-              <button
-                type="button"
-                onClick={handleConfirmTestPayment}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700"
+              <a
+                href={pendingSession.checkoutUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-700"
               >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                Pay &amp; Dispatch Webhook
-              </button>
+                <ExternalLink className="h-3.5 w-3.5" />
+                Open Checkout Page
+              </a>
             </div>
           </div>
         )}

@@ -14,10 +14,12 @@ use App\Http\Controllers\Api\V1\StripeWebhookController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->group(function (): void {
-    // Public Auth & Webhook Routes
+    // Public Auth, Shareable Checkout & Webhook Routes
     Route::post('/auth/login', [AuthController::class, 'login']);
     Route::post('/auth/2fa/verify', [AuthController::class, 'verifyTwoFactor']);
     Route::post('/webhooks/stripe', [StripeWebhookController::class, 'handle']);
+    Route::get('/checkout/{purchase}', [PaymentController::class, 'showPublicCheckout']);
+    Route::post('/checkout/{purchase}/pay', [PaymentController::class, 'completePublicCheckout']);
 
     // Authenticated Admin Staff Routes
     Route::middleware(['auth:sanctum', 'active.admin'])->group(function (): void {

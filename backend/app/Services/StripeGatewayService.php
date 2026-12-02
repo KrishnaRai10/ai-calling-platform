@@ -51,7 +51,22 @@ class StripeGatewayService
         string $successUrl,
         string $cancelUrl,
     ): array {
-        $client = new StripeClient($this->resolveSecretKey());
+        $secretKey = $this->resolveSecretKey();
+
+        if (app()->environment('local', 'testing') && str_contains($secretKey, 'FakeCallForce')) {
+            $sessionId = 'cs_test_sim_'.$purchase->id.'_'.bin2hex(random_bytes(6));
+            $parsed = parse_url($successUrl);
+            $origin = isset($parsed['scheme'], $parsed['host'])
+                ? $parsed['scheme'].'://'.$parsed['host'].(isset($parsed['port']) ? ':'.$parsed['port'] : '')
+                : 'http://localhost:3000';
+
+            return [
+                'id' => $sessionId,
+                'url' => "{$origin}/checkout/{$purchase->id}?session_id={$sessionId}",
+            ];
+        }
+
+        $client = new StripeClient($secretKey);
 
         $session = $client->checkout->sessions->create([
             'mode' => 'payment',
