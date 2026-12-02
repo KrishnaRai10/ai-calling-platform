@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Bot, Edit3, PhoneForwarded, Plus, Search } from "lucide-react";
 import { Modal } from "@/components/Modal";
 import { Pagination } from "@/components/Pagination";
@@ -9,7 +9,7 @@ import { useToast } from "@/components/ToastProvider";
 import { hasPermission } from "@/lib/rbac";
 import { isValidE164, normalizePhone } from "@/lib/validators";
 import { usePlatform } from "@/services/platformStore";
-import type { Agent, AgentCallType, AgentDirection } from "@/types";
+import type { Agent, AgentCallType, AgentDirection, PaginatedResponse } from "@/types";
 
 const VOICE_OPTIONS = [
   "Aria (Warm Neural)",
@@ -35,7 +35,7 @@ export default function AgentsPage() {
   const {
     currentUser,
     allOrganizations,
-    queryAgents,
+    fetchAgents,
     createAgent,
     updateAgent,
   } = usePlatform();
@@ -48,6 +48,11 @@ export default function AgentsPage() {
   const [status, setStatus] = useState<"all" | "active" | "inactive">("all");
   const [direction, setDirection] = useState<"all" | AgentDirection>("all");
   const [callType, setCallType] = useState<"all" | AgentCallType>("all");
+  const [reloadTick, setReloadTick] = useState(0);
+  const [result, setResult] = useState<PaginatedResponse<Agent>>({
+    data: [],
+    meta: { current_page: 1, per_page: 15, total: 0, last_page: 1 },
+  });
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Agent | null>(null);
@@ -71,15 +76,26 @@ export default function AgentsPage() {
   const canEdit = hasPermission(currentUser?.role, "agents.edit");
 
   const activeOrgs = allOrganizations.filter((o) => o.deleted_at === null);
-  const result = queryAgents({
-    page,
-    perPage,
-    search,
-    organizationId,
-    status,
-    direction,
-    callType,
-  });
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchAgents({
+      page,
+      perPage,
+      search,
+      organizationId,
+      status,
+      direction,
+      callType,
+    })
+      .then((res) => {
+        if (!cancelled) setResult(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchAgents, page, perPage, search, organizationId, status, direction, callType, reloadTick]);
 
   const openCreate = () => {
     setEditing(null);
@@ -127,7 +143,7 @@ export default function AgentsPage() {
     );
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanedPhone = normalizePhone(formPhone);
     if (!isValidE164(cleanedPhone)) {
@@ -168,14 +184,14 @@ export default function AgentsPage() {
 
     try {
       if (editing) {
-        updateAgent(editing.id, payload);
+        await updateAgent(editing.id, payload);
         notify({
           title: "Agent updated",
           description: `${payload.name} configuration saved.`,
           variant: "success",
         });
       } else {
-        createAgent(payload);
+        await createAgent(payload);
         notify({
           title: "Agent created",
           description: `${payload.name} provisioned (${payload.call_type.toUpperCase()}).`,
@@ -183,6 +199,7 @@ export default function AgentsPage() {
         });
       }
       setModalOpen(false);
+      setReloadTick((t) => t + 1);
     } catch (err) {
       notify({
         title: "Failed to save agent",

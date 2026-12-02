@@ -9,26 +9,33 @@ import React, {
   useState,
 } from "react";
 import {
-  computeMonthlyRevenueCost,
-  computeOrgFinanceSummaries,
-  getActiveCampaignForAgent,
+  apiDownload,
+  apiFetch,
+  buildQueryString,
+  getAuthToken,
+  mapAdminUser,
+  mapAgent,
+  mapAuditLog,
+  mapCallTransaction,
+  mapCampaign,
+  mapCampaignContact,
+  mapGatewayConfig,
+  mapOrgFinanceSummary,
+  mapOrganization,
+  mapPackage,
+  mapPurchase,
+  setAuthToken,
+  toPaginatedResponse,
+  type CampaignProgressCounts,
+} from "@/lib/apiClient";
+import {
   preflightCampaignContacts,
-  processStripeWebhookIdempotent,
-  tickCampaignDialer,
-  transitionCampaignStatus,
   type WebhookProcessOutcome,
 } from "@/lib/domainEngine";
-import {
-  assertPermission,
-  DEMO_ADMIN_ACCOUNTS,
-  hasPermission,
-} from "@/lib/rbac";
-import { generateSeededDatabase, type SeededDatabase } from "@/lib/seeder";
-import {
-  calculateMarginPct,
-  maskGatewayKey,
-  type ContactListValidationResult,
-  type RawContactRow,
+import { DEMO_ADMIN_ACCOUNTS, hasPermission } from "@/lib/rbac";
+import type {
+  ContactListValidationResult,
+  RawContactRow,
 } from "@/lib/validators";
 import type {
   AdminRole,
@@ -93,53 +100,118 @@ export interface CampaignQueryParams {
   status?: "all" | CampaignStatus;
 }
 
+export interface DashboardMetrics {
+  activeOrgs: number;
+  inactiveOrgs: number;
+  trashedOrgs: number;
+  activeAgents: number;
+  totalAgents: number;
+  callsThisMonth: number;
+  callsPrevMonth: number;
+  totalRevenue: number;
+  totalCost: number;
+  totalProfit: number;
+  marginPct: number;
+  monthlySeries: MonthlyRevenueCostPoint[];
+  activeCampaignsCount: number;
+  liveCallsInFlight: number;
+  recentPurchases: PackagePurchase[];
+  topOrganizations: OrgFinanceSummary[];
+}
+
+export interface OrganizationDetailData {
+  organization: Organization & { agents_count: number };
+  agents: Agent[];
+  walletTransactions: Record<string, unknown>[];
+  packagePurchases: PackagePurchase[];
+  callTransactions: PaginatedResponse<CallTransaction>;
+  campaigns: Campaign[];
+}
+
+export interface LedgerSummary {
+  total_calls: number;
+  total_duration_seconds: number;
+  total_cost: number;
+  total_revenue: number;
+  total_profit: number;
+  margin_percent: number;
+}
+
+const EMPTY_DASHBOARD: DashboardMetrics = {
+  activeOrgs: 0,
+  inactiveOrgs: 0,
+  trashedOrgs: 0,
+  activeAgents: 0,
+  totalAgents: 0,
+  callsThisMonth: 0,
+  callsPrevMonth: 0,
+  totalRevenue: 0,
+  totalCost: 0,
+  totalProfit: 0,
+  marginPct: 0,
+  monthlySeries: [],
+  activeCampaignsCount: 0,
+  liveCallsInFlight: 0,
+  recentPurchases: [],
+  topOrganizations: [],
+};
+
+const DEFAULT_GATEWAY_CONFIG: GatewayConfig = {
+  provider: "stripe",
+  test_mode: true,
+  publishable_key_masked: "pk_test_••••••••",
+  secret_key_masked: "sk_test_••••••••",
+  webhook_secret_masked: "whsec_••••••••",
+  encryption_algorithm: "AES-256-CBC (Laravel Crypt)",
+  updated_at: new Date().toISOString(),
+  updated_by: "Super Admin",
+};
+
 interface PlatformContextValue {
   // Auth & Theme
   currentUser: AdminUser | null;
+  authLoading: boolean;
   pending2faUser: AdminUser | null;
   darkMode: boolean;
   toggleDarkMode: () => void;
-  startLogin: (role: AdminRole, email?: string) => { requires2fa: boolean };
-  complete2fa: (code: string) => boolean;
+  startLogin: (
+    role: AdminRole,
+    email?: string,
+    password?: string
+  ) => Promise<{ requires2fa: boolean }>;
+  complete2fa: (code: string) => Promise<boolean>;
   cancel2fa: () => void;
-  logout: () => void;
-  switchRoleQuick: (role: AdminRole) => void;
-  toggleOwn2fa: (enabled: boolean) => void;
+  logout: () => Promise<void>;
+  switchRoleQuick: (role: AdminRole) => Promise<void>;
+  setup2fa: () => Promise<{
+    secret: string;
+    provisioning_uri: string;
+    recovery_codes: string[];
+  }>;
+  confirm2fa: (code: string) => Promise<void>;
+  disable2fa: (password: string) => Promise<void>;
+  toggleOwn2fa: (enabled: boolean) => Promise<void>;
 
   // Raw Counts / Lookups
-  allOrganizations: Organization[];
+  allOrganizations: (Organization & { agents_count?: number })[];
   allAgents: Agent[];
   packages: CreditPackage[];
   gatewayConfig: GatewayConfig;
+  refreshLookups: () => Promise<void>;
 
   // Dashboard
-  getDashboardMetrics: () => {
-    activeOrgs: number;
-    inactiveOrgs: number;
-    trashedOrgs: number;
-    activeAgents: number;
-    totalAgents: number;
-    callsThisMonth: number;
-    callsPrevMonth: number;
-    totalRevenue: number;
-    totalCost: number;
-    totalProfit: number;
-    marginPct: number;
-    monthlySeries: MonthlyRevenueCostPoint[];
-    activeCampaignsCount: number;
-    liveCallsInFlight: number;
-    recentPurchases: PackagePurchase[];
-    topOrganizations: OrgFinanceSummary[];
-  };
+  getDashboardMetrics: () => DashboardMetrics;
+  fetchDashboardMetrics: (months?: number) => Promise<DashboardMetrics>;
 
   // Organizations
-  queryOrganizations: (
+  fetchOrganizations: (
     params: OrganizationQueryParams
-  ) => PaginatedResponse<Organization & { agents_count: number }>;
-  getFilteredOrganizationsForExport: (
-    params: OrganizationQueryParams
-  ) => (Organization & { agents_count: number })[];
-  getOrganizationById: (id: string) => Organization | undefined;
+  ) => Promise<PaginatedResponse<Organization & { agents_count: number }>>;
+  exportOrganizationsCsv: (params: OrganizationQueryParams) => Promise<void>;
+  fetchOrganizationDetail: (
+    id: string,
+    txPage?: number
+  ) => Promise<OrganizationDetailData>;
   createOrganization: (input: {
     name: string;
     contact_email: string;
@@ -147,7 +219,7 @@ interface PlatformContextValue {
     concurrency_limit: number;
     wallet_balance_credits: number;
     features: Organization["features"];
-  }) => Organization;
+  }) => Promise<Organization>;
   updateOrganization: (
     id: string,
     patch: Partial<
@@ -161,77 +233,104 @@ interface PlatformContextValue {
         | "features"
       >
     >
-  ) => Organization;
-  toggleOrganizationStatus: (id: string) => Organization;
-  softDeleteOrganization: (id: string) => void;
-  restoreOrganization: (id: string) => void;
+  ) => Promise<Organization>;
+  toggleOrganizationStatus: (
+    id: string,
+    currentStatus?: "active" | "inactive"
+  ) => Promise<Organization>;
+  softDeleteOrganization: (id: string) => Promise<void>;
+  restoreOrganization: (id: string) => Promise<void>;
   bulkOrganizationAction: (
     ids: string[],
-    action: "activate" | "deactivate" | "soft_delete"
-  ) => number;
+    action: "activate" | "deactivate" | "soft_delete" | "restore"
+  ) => Promise<number>;
 
   // Agents
-  queryAgents: (params: AgentQueryParams) => PaginatedResponse<Agent>;
-  createAgent: (input: Omit<Agent, "id" | "organization_name" | "created_at">) => Agent;
+  fetchAgents: (params: AgentQueryParams) => Promise<PaginatedResponse<Agent>>;
+  createAgent: (
+    input: Omit<Agent, "id" | "organization_name" | "created_at">
+  ) => Promise<Agent>;
   updateAgent: (
     id: string,
     patch: Partial<Omit<Agent, "id" | "organization_name" | "created_at">>
-  ) => Agent;
+  ) => Promise<Agent>;
 
   // Packages & Payments
+  fetchPackages: () => Promise<CreditPackage[]>;
   createPackage: (
     input: Omit<CreditPackage, "id" | "created_at">
-  ) => CreditPackage;
+  ) => Promise<CreditPackage>;
   updatePackage: (
     id: string,
     patch: Partial<Omit<CreditPackage, "id" | "created_at">>
-  ) => CreditPackage;
-  deletePackage: (id: string) => void;
-  queryPurchases: (params: {
+  ) => Promise<CreditPackage>;
+  deletePackage: (id: string) => Promise<void>;
+  fetchPurchases: (params: {
     page?: number;
     perPage?: number;
     organizationId?: string;
     search?: string;
-  }) => PaginatedResponse<PackagePurchase>;
-  simulateStripeCheckout: (input: {
+  }) => Promise<PaginatedResponse<PackagePurchase>>;
+  createStripeCheckout: (input: {
+    organizationId: string;
+    packageId: string;
+  }) => Promise<{
+    purchase: PackagePurchase;
+    checkout_session_id: string;
+    checkout_url: string;
+  }>;
+  simulateStripeWebhook: (input: {
     organizationId: string;
     packageId: string;
     eventId?: string;
     sessionId?: string;
-  }) => WebhookProcessOutcome;
+  }) => Promise<WebhookProcessOutcome>;
   replayStripeWebhook: (input: {
     eventId: string;
     sessionId: string;
     organizationId: string;
     packageId: string;
-  }) => WebhookProcessOutcome;
+  }) => Promise<WebhookProcessOutcome>;
   updateGatewayKeys: (input: {
     publishableKey?: string;
     secretKey?: string;
     webhookSecret?: string;
-  }) => GatewayConfig;
+  }) => Promise<GatewayConfig>;
 
   // Finance
-  queryTransactions: (
-    params: TransactionQueryParams
-  ) => PaginatedResponse<CallTransaction>;
-  getFilteredTransactionsForExport: (
-    params: TransactionQueryParams
-  ) => CallTransaction[];
-  queryOrgFinanceSummaries: (params: {
+  fetchTransactions: (params: TransactionQueryParams) => Promise<{
+    data: CallTransaction[];
+    meta: PaginatedResponse<CallTransaction>["meta"];
+    summary: LedgerSummary;
+  }>;
+  exportTransactionsCsv: (params: TransactionQueryParams) => Promise<void>;
+  fetchOrgFinanceSummaries: (params: {
     profitFilter?: "all" | "profit" | "loss";
     search?: string;
     sortBy?: "revenue" | "cost" | "profit" | "margin" | "calls";
     sortDir?: "asc" | "desc";
-  }) => OrgFinanceSummary[];
+    page?: number;
+    perPage?: number;
+  }) => Promise<PaginatedResponse<OrgFinanceSummary>>;
   dispatchMonthlyFinanceEmail: (input: {
     month: string;
     recipientEmail: string;
-  }) => { jobId: string; queuedAt: string };
+  }) => Promise<{ message: string }>;
 
   // Campaigns
-  queryCampaigns: (params: CampaignQueryParams) => PaginatedResponse<Campaign>;
-  getCampaignById: (id: string) => Campaign | undefined;
+  fetchCampaigns: (
+    params: CampaignQueryParams
+  ) => Promise<
+    PaginatedResponse<Campaign & { progress?: CampaignProgressCounts }>
+  >;
+  fetchCampaignDetail: (
+    id: string,
+    params?: { page?: number; perPage?: number; status?: string; search?: string }
+  ) => Promise<{
+    campaign: Campaign & { progress?: CampaignProgressCounts };
+    progress: CampaignProgressCounts;
+    contacts: PaginatedResponse<CampaignContact>;
+  }>;
   getBusyAgentCampaign: (agentId: string) => Campaign | undefined;
   preflightContacts: (
     organizationId: string,
@@ -249,48 +348,44 @@ interface PlatformContextValue {
       custom_fields: Record<string, string>;
     }[];
     customColumns: string[];
-  }) => Campaign;
-  controlCampaign: (id: string, action: "pause" | "resume" | "stop") => Campaign;
+  }) => Promise<Campaign>;
+  controlCampaign: (
+    id: string,
+    action: "pause" | "resume" | "stop"
+  ) => Promise<Campaign>;
+  exportCampaignReport: (id: string, format: "csv" | "xlsx") => Promise<void>;
 
   // Audit Logs
-  queryAuditLogs: (params: {
+  fetchAuditLogs: (params: {
     page?: number;
     perPage?: number;
     role?: "all" | AdminRole;
     search?: string;
-  }) => PaginatedResponse<AuditLogEntry>;
+  }) => Promise<PaginatedResponse<AuditLogEntry>>;
 }
 
 const PlatformContext = createContext<PlatformContextValue | null>(null);
 
-function paginate<T>(items: T[], page = 1, perPage = 15): PaginatedResponse<T> {
-  const total = items.length;
-  const lastPage = Math.max(1, Math.ceil(total / perPage));
-  const safePage = Math.min(Math.max(1, page), lastPage);
-  const start = (safePage - 1) * perPage;
-  return {
-    data: items.slice(start, start + perPage),
-    meta: {
-      current_page: safePage,
-      per_page: perPage,
-      total,
-      last_page: lastPage,
-    },
-  };
-}
-
 export function PlatformProvider({ children }: { children: React.ReactNode }) {
-  const [db, setDb] = useState<SeededDatabase>(() => generateSeededDatabase());
-  const [currentUser, setCurrentUser] = useState<AdminUser | null>(() => {
-    if (typeof window !== "undefined") {
-      const savedRole = window.localStorage.getItem("cf_admin_role") as AdminRole | null;
-      if (savedRole && DEMO_ADMIN_ACCOUNTS[savedRole]) {
-        return DEMO_ADMIN_ACCOUNTS[savedRole];
-      }
-    }
-    return DEMO_ADMIN_ACCOUNTS.super_admin;
-  });
+  const [currentUser, setCurrentUser] = useState<AdminUser | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
   const [pending2faUser, setPending2faUser] = useState<AdminUser | null>(null);
+  const [challengeToken, setChallengeToken] = useState<string | null>(null);
+
+  const [allOrganizations, setAllOrganizations] = useState<
+    (Organization & { agents_count?: number })[]
+  >([]);
+  const [allAgents, setAllAgents] = useState<Agent[]>([]);
+  const [packages, setPackages] = useState<CreditPackage[]>([]);
+  const [gatewayConfig, setGatewayConfig] = useState<GatewayConfig>(
+    DEFAULT_GATEWAY_CONFIG
+  );
+  const [dashboardMetrics, setDashboardMetrics] =
+    useState<DashboardMetrics>(EMPTY_DASHBOARD);
+  const [activeCampaignsList, setActiveCampaignsList] = useState<Campaign[]>(
+    []
+  );
+
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     if (typeof window !== "undefined") {
       return window.localStorage.getItem("cf_theme") === "dark";
@@ -298,326 +393,467 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     return false;
   });
 
-  // Sync dark mode class on <html>
   useEffect(() => {
-    document.documentElement.classList.toggle("dark", darkMode);
+    if (typeof document !== "undefined") {
+      document.documentElement.classList.toggle("dark", darkMode);
+      window.localStorage.setItem("cf_theme", darkMode ? "dark" : "light");
+    }
   }, [darkMode]);
 
   const toggleDarkMode = useCallback(() => {
-    setDarkMode((prev) => {
-      const next = !prev;
-      window.localStorage.setItem("cf_theme", next ? "dark" : "light");
-      return next;
-    });
+    setDarkMode((prev) => !prev);
   }, []);
 
-  // Live background dialer simulation for running campaigns
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setDb((prev) => {
-        const hasRunning = prev.campaigns.some((c) => c.status === "running");
-        if (!hasRunning) return prev;
-        let anyUpdated = false;
-        const nextCampaigns = prev.campaigns.map((camp) => {
-          if (camp.status !== "running") return camp;
-          const updated = tickCampaignDialer(camp);
-          if (updated !== camp) anyUpdated = true;
-          return updated;
-        });
-        return anyUpdated ? { ...prev, campaigns: nextCampaigns } : prev;
-      });
-    }, 1400);
-    return () => clearInterval(interval);
-  }, []);
+  const fetchDashboardMetrics = useCallback(
+    async (months = 12): Promise<DashboardMetrics> => {
+      const res = await apiFetch<{ data: Record<string, unknown> }>(
+        `/dashboard?months=${months}`
+      );
+      const d = res.data ?? {};
+      const orgs = (d.organizations as Record<string, unknown>) ?? {};
+      const agents = (d.agents as Record<string, unknown>) ?? {};
+      const cm = (d.current_month as Record<string, unknown>) ?? {};
+      const chart = Array.isArray(d.monthly_chart)
+        ? (d.monthly_chart as Record<string, unknown>[])
+        : [];
 
-  const appendAudit = useCallback(
-    (
-      actor: AdminUser,
-      action: string,
-      resource_type: string,
-      resource_id: string,
-      summary: string
-    ) => {
-      const entry: AuditLogEntry = {
-        id: `aud_${Date.now().toString(36)}_${Math.random()
-          .toString(36)
-          .slice(2, 5)}`,
-        actor_name: actor.name,
-        actor_email: actor.email,
-        actor_role: actor.role,
-        action,
-        resource_type,
-        resource_id,
-        summary,
-        ip_address: "198.51.100.24",
-        created_at: new Date().toISOString(),
-      };
-      setDb((prev) => ({
-        ...prev,
-        auditLogs: [entry, ...prev.auditLogs],
+      const monthlySeries: MonthlyRevenueCostPoint[] = chart.map((pt) => ({
+        month: String(pt.month ?? ""),
+        label: String(pt.label ?? ""),
+        revenue_usd: Number(pt.revenue ?? 0),
+        cost_usd: Number(pt.cost ?? 0),
+        profit_usd: Number(pt.profit ?? 0),
+        calls_count: Number(pt.calls_count ?? 0),
       }));
+
+      const prevMonthCalls =
+        monthlySeries.length >= 2
+          ? monthlySeries[monthlySeries.length - 2].calls_count
+          : 0;
+
+      const metrics: DashboardMetrics = {
+        activeOrgs: Number(orgs.active ?? 0),
+        inactiveOrgs: Number(orgs.inactive ?? 0),
+        trashedOrgs: 0,
+        activeAgents: Number(agents.active ?? 0),
+        totalAgents: Number(agents.total ?? 0),
+        callsThisMonth: Number(cm.calls_count ?? 0),
+        callsPrevMonth: prevMonthCalls,
+        totalRevenue: Number(cm.revenue ?? 0),
+        totalCost: Number(cm.cost ?? 0),
+        totalProfit: Number(cm.profit ?? 0),
+        marginPct: Number(cm.margin_percent ?? 0),
+        monthlySeries,
+        activeCampaignsCount: activeCampaignsList.length,
+        liveCallsInFlight: 0,
+        recentPurchases: [],
+        topOrganizations: [],
+      };
+      setDashboardMetrics(metrics);
+      return metrics;
+    },
+    [activeCampaignsList.length]
+  );
+
+  const loadLookupsForUser = useCallback(async (user: AdminUser) => {
+    const tasks: Promise<void>[] = [];
+
+    if (hasPermission(user.role, "organizations.view")) {
+      tasks.push(
+        apiFetch<Record<string, unknown>>("/organizations?per_page=100")
+          .then((res) => {
+            setAllOrganizations(
+              toPaginatedResponse<
+                Record<string, unknown>,
+                Organization & { agents_count: number }
+              >(res, mapOrganization).data
+            );
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (hasPermission(user.role, "agents.view")) {
+      tasks.push(
+        apiFetch<Record<string, unknown>>("/agents?per_page=100")
+          .then((res) => {
+            setAllAgents(
+              toPaginatedResponse<Record<string, unknown>, Agent>(res, mapAgent)
+                .data
+            );
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (hasPermission(user.role, "packages.view")) {
+      tasks.push(
+        apiFetch<Record<string, unknown>>("/packages?per_page=100")
+          .then((res) => {
+            setPackages(
+              toPaginatedResponse<Record<string, unknown>, CreditPackage>(
+                res,
+                mapPackage
+              ).data
+            );
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (hasPermission(user.role, "payments.keys_manage")) {
+      tasks.push(
+        apiFetch<{ data: Record<string, unknown>[] }>("/payment-gateways")
+          .then((res) => {
+            const stripe = res.data?.find((g) => g.provider === "stripe");
+            if (stripe) {
+              setGatewayConfig(mapGatewayConfig(stripe));
+            }
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (hasPermission(user.role, "campaigns.view")) {
+      tasks.push(
+        apiFetch<Record<string, unknown>>("/campaigns?status=running&per_page=50")
+          .then((res) => {
+            setActiveCampaignsList(
+              toPaginatedResponse<Record<string, unknown>, Campaign>(
+                res,
+                (r) => mapCampaign(r)
+              ).data
+            );
+          })
+          .catch(() => {})
+      );
+    }
+
+    if (hasPermission(user.role, "dashboard.view")) {
+      tasks.push(
+        apiFetch<{ data: Record<string, unknown> }>("/dashboard?months=12")
+          .then((res) => {
+            const d = res.data ?? {};
+            const orgs = (d.organizations as Record<string, unknown>) ?? {};
+            const agents = (d.agents as Record<string, unknown>) ?? {};
+            const cm = (d.current_month as Record<string, unknown>) ?? {};
+            const chart = Array.isArray(d.monthly_chart)
+              ? (d.monthly_chart as Record<string, unknown>[])
+              : [];
+            const monthlySeries: MonthlyRevenueCostPoint[] = chart.map(
+              (pt) => ({
+                month: String(pt.month ?? ""),
+                label: String(pt.label ?? ""),
+                revenue_usd: Number(pt.revenue ?? 0),
+                cost_usd: Number(pt.cost ?? 0),
+                profit_usd: Number(pt.profit ?? 0),
+                calls_count: Number(pt.calls_count ?? 0),
+              })
+            );
+            setDashboardMetrics((prev) => ({
+              ...prev,
+              activeOrgs: Number(orgs.active ?? 0),
+              inactiveOrgs: Number(orgs.inactive ?? 0),
+              activeAgents: Number(agents.active ?? 0),
+              totalAgents: Number(agents.total ?? 0),
+              callsThisMonth: Number(cm.calls_count ?? 0),
+              callsPrevMonth:
+                monthlySeries.length >= 2
+                  ? monthlySeries[monthlySeries.length - 2].calls_count
+                  : 0,
+              totalRevenue: Number(cm.revenue ?? 0),
+              totalCost: Number(cm.cost ?? 0),
+              totalProfit: Number(cm.profit ?? 0),
+              marginPct: Number(cm.margin_percent ?? 0),
+              monthlySeries,
+            }));
+          })
+          .catch(() => {})
+      );
+    }
+
+    await Promise.all(tasks);
+  }, []);
+
+  const refreshLookups = useCallback(async () => {
+    if (currentUser) {
+      await loadLookupsForUser(currentUser);
+    }
+  }, [currentUser, loadLookupsForUser]);
+
+  // Restore session on mount
+  useEffect(() => {
+    let cancelled = false;
+    const init = async () => {
+      const token = getAuthToken();
+      if (!token) {
+        if (!cancelled) setAuthLoading(false);
+        return;
+      }
+      try {
+        const res = await apiFetch<{ user: Record<string, unknown> }>("/auth/me");
+        const user = mapAdminUser(res.user);
+        if (!cancelled) {
+          setCurrentUser(user);
+          await loadLookupsForUser(user);
+        }
+      } catch {
+        setAuthToken(null);
+        if (!cancelled) {
+          setCurrentUser(null);
+        }
+      } finally {
+        if (!cancelled) setAuthLoading(false);
+      }
+    };
+    void init();
+    return () => {
+      cancelled = true;
+    };
+  }, [loadLookupsForUser]);
+
+  const startLogin = useCallback(
+    async (
+      role: AdminRole,
+      email?: string,
+      password = "Password123!"
+    ): Promise<{ requires2fa: boolean }> => {
+      const targetEmail = email || DEMO_ADMIN_ACCOUNTS[role].email;
+      const res = await apiFetch<{
+        requires_2fa?: boolean;
+        challenge_token?: string;
+        token?: string;
+        user?: Record<string, unknown>;
+      }>("/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          email: targetEmail,
+          password,
+          device_name: "callforce-web-admin",
+        }),
+      });
+
+      if (res.requires_2fa && res.challenge_token) {
+        setChallengeToken(res.challenge_token);
+        setPending2faUser({
+          ...DEMO_ADMIN_ACCOUNTS[role],
+          email: targetEmail,
+          two_factor_enabled: true,
+        });
+        return { requires2fa: true };
+      }
+
+      if (res.token && res.user) {
+        setAuthToken(res.token);
+        const mapped = mapAdminUser(res.user);
+        setCurrentUser(mapped);
+        setPending2faUser(null);
+        setChallengeToken(null);
+        await loadLookupsForUser(mapped);
+      }
+      return { requires2fa: false };
+    },
+    [loadLookupsForUser]
+  );
+
+  const complete2fa = useCallback(
+    async (code: string): Promise<boolean> => {
+      if (!challengeToken) return false;
+      try {
+        const res = await apiFetch<{
+          token: string;
+          user: Record<string, unknown>;
+        }>("/auth/2fa/verify", {
+          method: "POST",
+          body: JSON.stringify({
+            challenge_token: challengeToken,
+            code: code.trim(),
+          }),
+        });
+        setAuthToken(res.token);
+        const mapped = mapAdminUser(res.user);
+        setCurrentUser(mapped);
+        setPending2faUser(null);
+        setChallengeToken(null);
+        await loadLookupsForUser(mapped);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [challengeToken, loadLookupsForUser]
+  );
+
+  const cancel2fa = useCallback(() => {
+    setPending2faUser(null);
+    setChallengeToken(null);
+  }, []);
+
+  const logout = useCallback(async () => {
+    try {
+      await apiFetch("/auth/logout", { method: "POST" });
+    } catch {
+      // Ignore if token already invalid
+    }
+    setAuthToken(null);
+    setCurrentUser(null);
+    setPending2faUser(null);
+    setChallengeToken(null);
+  }, []);
+
+  const switchRoleQuick = useCallback(
+    async (role: AdminRole) => {
+      await startLogin(role, DEMO_ADMIN_ACCOUNTS[role].email, "Password123!");
+    },
+    [startLogin]
+  );
+
+  const setup2fa = useCallback(async () => {
+    return apiFetch<{
+      secret: string;
+      provisioning_uri: string;
+      recovery_codes: string[];
+    }>("/auth/2fa/setup", { method: "POST" });
+  }, []);
+
+  const confirm2fa = useCallback(async (code: string) => {
+    await apiFetch("/auth/2fa/confirm", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    });
+    setCurrentUser((prev) =>
+      prev ? { ...prev, two_factor_enabled: true } : prev
+    );
+  }, []);
+
+  const disable2fa = useCallback(async (password: string) => {
+    await apiFetch("/auth/2fa/disable", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    });
+    setCurrentUser((prev) =>
+      prev ? { ...prev, two_factor_enabled: false } : prev
+    );
+  }, []);
+
+  const toggleOwn2fa = useCallback(async (enabled: boolean) => {
+    if (!enabled) {
+      await disable2fa("Password123!");
+    } else {
+      await setup2fa();
+    }
+  }, [disable2fa, setup2fa]);
+
+  const getDashboardMetrics = useCallback(() => dashboardMetrics, [dashboardMetrics]);
+
+  // Organizations
+  const fetchOrganizations = useCallback(
+    async (params: OrganizationQueryParams) => {
+      const sortMap: Record<string, string> = {
+        wallet_balance_credits: "wallet_balance",
+        name: "name",
+        created_at: "created_at",
+      };
+      const qs = buildQueryString({
+        page: params.page ?? 1,
+        per_page: params.perPage ?? 12,
+        search: params.search,
+        status:
+          params.status === "active" || params.status === "inactive"
+            ? params.status
+            : undefined,
+        trashed: params.status === "trashed" ? "only" : undefined,
+        date_from: params.dateFrom,
+        date_to: params.dateTo,
+        feature_sms: params.featureSms ? 1 : undefined,
+        feature_call_transfer: params.featureTransfer ? 1 : undefined,
+        feature_caller_memory: params.featureMemory ? 1 : undefined,
+        sort_by: params.sortBy ? sortMap[params.sortBy] : "created_at",
+        sort_dir: params.sortDir ?? "desc",
+      });
+      const res = await apiFetch<Record<string, unknown>>(`/organizations${qs}`);
+      return toPaginatedResponse<
+        Record<string, unknown>,
+        Organization & { agents_count: number }
+      >(res, mapOrganization);
     },
     []
   );
 
-  // Auth methods
-  const startLogin = useCallback(
-    (role: AdminRole, email?: string) => {
-      const base = DEMO_ADMIN_ACCOUNTS[role];
-      const candidate: AdminUser = {
-        ...base,
-        email: email?.trim() || base.email,
-        last_login_at: new Date().toISOString(),
-      };
-      if (candidate.two_factor_enabled) {
-        setPending2faUser(candidate);
-        return { requires2fa: true };
-      }
-      setCurrentUser(candidate);
-      window.localStorage.setItem("cf_admin_role", role);
-      appendAudit(
-        candidate,
-        "auth.login",
-        "AdminUser",
-        candidate.id,
-        `Signed in as ${candidate.role}`
-      );
-      return { requires2fa: false };
-    },
-    [appendAudit]
-  );
-
-  const complete2fa = useCallback(
-    (code: string) => {
-      if (!pending2faUser) return false;
-      if (!/^\d{6}$/.test(code.trim())) return false;
-      setCurrentUser(pending2faUser);
-      window.localStorage.setItem("cf_admin_role", pending2faUser.role);
-      appendAudit(
-        pending2faUser,
-        "auth.login_2fa_verified",
-        "AdminUser",
-        pending2faUser.id,
-        `Completed 2FA TOTP verification and signed in as ${pending2faUser.role}`
-      );
-      setPending2faUser(null);
-      return true;
-    },
-    [pending2faUser, appendAudit]
-  );
-
-  const cancel2fa = useCallback(() => setPending2faUser(null), []);
-
-  const logout = useCallback(() => {
-    setCurrentUser(null);
-    setPending2faUser(null);
-    window.localStorage.removeItem("cf_admin_role");
-  }, []);
-
-  const switchRoleQuick = useCallback(
-    (role: AdminRole) => {
-      const next = {
-        ...DEMO_ADMIN_ACCOUNTS[role],
-        last_login_at: new Date().toISOString(),
-      };
-      setCurrentUser(next);
-      window.localStorage.setItem("cf_admin_role", role);
-      appendAudit(
-        next,
-        "auth.role_switched",
-        "AdminUser",
-        next.id,
-        `Switched active console role to ${role}`
-      );
-    },
-    [appendAudit]
-  );
-
-  const toggleOwn2fa = useCallback(
-    (enabled: boolean) => {
-      if (!currentUser) return;
-      const updated = { ...currentUser, two_factor_enabled: enabled };
-      setCurrentUser(updated);
-      appendAudit(
-        updated,
-        enabled ? "auth.2fa_enabled" : "auth.2fa_disabled",
-        "AdminUser",
-        updated.id,
-        `${enabled ? "Enabled" : "Disabled"} TOTP 2FA on admin account`
-      );
-    },
-    [currentUser, appendAudit]
-  );
-
-  // Memoized agent counts per org & monthly chart series
-  const agentCountsByOrg = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const a of db.agents) {
-      map.set(a.organization_id, (map.get(a.organization_id) ?? 0) + 1);
-    }
-    return map;
-  }, [db.agents]);
-
-  const monthlySeries = useMemo(
-    () => computeMonthlyRevenueCost(db.transactions),
-    [db.transactions]
-  );
-
-  const getDashboardMetrics = useCallback(() => {
-    assertPermission(currentUser?.role, "dashboard.view");
-
-    let activeOrgs = 0;
-    let inactiveOrgs = 0;
-    let trashedOrgs = 0;
-    for (const o of db.organizations) {
-      if (o.deleted_at !== null) trashedOrgs++;
-      else if (o.status === "active") activeOrgs++;
-      else inactiveOrgs++;
-    }
-
-    const activeAgents = db.agents.filter((a) => a.status === "active").length;
-    const totalAgents = db.agents.length;
-
-    // Current month (2026-12) & previous full month (2026-11)
-    const currentMonthPoint = monthlySeries[monthlySeries.length - 1];
-    const prevMonthPoint = monthlySeries[monthlySeries.length - 2];
-
-    let totalRevenue = 0;
-    let totalCost = 0;
-    for (const pt of monthlySeries) {
-      totalRevenue += pt.revenue_usd;
-      totalCost += pt.cost_usd;
-    }
-    totalRevenue = Number(totalRevenue.toFixed(2));
-    totalCost = Number(totalCost.toFixed(2));
-    const totalProfit = Number((totalRevenue - totalCost).toFixed(2));
-    const marginPct = calculateMarginPct(totalRevenue, totalProfit);
-
-    const activeCampaignsCount = db.campaigns.filter(
-      (c) => c.status === "running" || c.status === "paused"
-    ).length;
-
-    const liveCallsInFlight = db.campaigns.reduce(
-      (sum, camp) =>
-        sum +
-        camp.contacts.filter(
-          (cnt) => cnt.status === "dialing" || cnt.status === "in_progress"
-        ).length,
-      0
-    );
-
-    const canFinancials = hasPermission(
-      currentUser?.role,
-      "dashboard.view_financials"
-    );
-
-    const topOrganizations = canFinancials
-      ? computeOrgFinanceSummaries(db.organizations, db.transactions, {
-          sortBy: "revenue",
-          sortDir: "desc",
-        }).slice(0, 5)
-      : [];
-
-    return {
-      activeOrgs,
-      inactiveOrgs,
-      trashedOrgs,
-      activeAgents,
-      totalAgents,
-      callsThisMonth: currentMonthPoint?.calls_count ?? 0,
-      callsPrevMonth: prevMonthPoint?.calls_count ?? 0,
-      totalRevenue: canFinancials ? totalRevenue : 0,
-      totalCost: canFinancials ? totalCost : 0,
-      totalProfit: canFinancials ? totalProfit : 0,
-      marginPct: canFinancials ? marginPct : 0,
-      monthlySeries: canFinancials ? monthlySeries : [],
-      activeCampaignsCount,
-      liveCallsInFlight,
-      recentPurchases: db.purchases.slice(0, 5),
-      topOrganizations,
-    };
-  }, [currentUser?.role, db.organizations, db.agents, db.campaigns, db.purchases, db.transactions, monthlySeries]);
-
-  // Organizations filter & query
-  const filterOrganizations = useCallback(
-    (params: OrganizationQueryParams) => {
-      assertPermission(currentUser?.role, "organizations.view");
-      const {
-        search = "",
-        status = "all",
-        dateFrom = "",
-        dateTo = "",
-        featureSms = false,
-        featureTransfer = false,
-        featureMemory = false,
-        sortBy = "created_at",
-        sortDir = "desc",
-      } = params;
-
-      const q = search.trim().toLowerCase();
-      const filtered = db.organizations
-        .filter((org) => {
-          if (status === "trashed") {
-            if (org.deleted_at === null) return false;
-          } else {
-            if (org.deleted_at !== null) return false;
-            if (status !== "all" && org.status !== status) return false;
-          }
-          if (q) {
-            const hay = `${org.name} ${org.slug} ${org.contact_email} ${org.industry}`.toLowerCase();
-            if (!hay.includes(q)) return false;
-          }
-          if (dateFrom && org.created_at.slice(0, 10) < dateFrom) return false;
-          if (dateTo && org.created_at.slice(0, 10) > dateTo) return false;
-          if (featureSms && !org.features.sms) return false;
-          if (featureTransfer && !org.features.call_transfer) return false;
-          if (featureMemory && !org.features.caller_memory) return false;
-          return true;
-        })
-        .map((org) => ({
-          ...org,
-          agents_count: agentCountsByOrg.get(org.id) ?? 0,
-        }));
-
-      const mult = sortDir === "asc" ? 1 : -1;
-      filtered.sort((a, b) => {
-        if (sortBy === "name") return a.name.localeCompare(b.name) * mult;
-        if (sortBy === "wallet_balance_credits")
-          return (a.wallet_balance_credits - b.wallet_balance_credits) * mult;
-        return a.created_at.localeCompare(b.created_at) * mult;
+  const exportOrganizationsCsv = useCallback(
+    async (params: OrganizationQueryParams) => {
+      const qs = buildQueryString({
+        search: params.search,
+        status:
+          params.status === "active" || params.status === "inactive"
+            ? params.status
+            : undefined,
+        trashed: params.status === "trashed" ? "only" : undefined,
+        date_from: params.dateFrom,
+        date_to: params.dateTo,
+        feature_sms: params.featureSms ? 1 : undefined,
+        feature_call_transfer: params.featureTransfer ? 1 : undefined,
+        feature_caller_memory: params.featureMemory ? 1 : undefined,
       });
-
-      return filtered;
+      await apiDownload(`/organizations/export${qs}`, "organizations-export.csv");
     },
-    [currentUser?.role, db.organizations, agentCountsByOrg]
+    []
   );
 
-  const queryOrganizations = useCallback(
-    (params: OrganizationQueryParams) => {
-      const list = filterOrganizations(params);
-      return paginate(list, params.page ?? 1, params.perPage ?? 12);
-    },
-    [filterOrganizations]
-  );
+  const fetchOrganizationDetail = useCallback(
+    async (id: string, txPage = 1): Promise<OrganizationDetailData> => {
+      const [detailRes, campaignsRes] = await Promise.all([
+        apiFetch<{ data: Record<string, unknown> }>(
+          `/organizations/${id}?page=${txPage}&transactions_per_page=15`
+        ),
+        apiFetch<Record<string, unknown>>(
+          `/campaigns?organization_id=${id}&per_page=25`
+        ).catch(() => ({ data: [] })),
+      ]);
 
-  const getFilteredOrganizationsForExport = useCallback(
-    (params: OrganizationQueryParams) => {
-      assertPermission(currentUser?.role, "organizations.export");
-      return filterOrganizations(params);
-    },
-    [currentUser?.role, filterOrganizations]
-  );
+      const d = detailRes.data;
+      const org = mapOrganization(d.organization as Record<string, unknown>);
+      const agents = Array.isArray(d.agents)
+        ? (d.agents as Record<string, unknown>[]).map((a) =>
+            mapAgent({ ...a, organization: { id: org.id, name: org.name } })
+          )
+        : [];
+      const packagePurchases = Array.isArray(d.package_purchases)
+        ? (d.package_purchases as Record<string, unknown>[]).map((p) =>
+            mapPurchase({ ...p, organization: { id: org.id, name: org.name } })
+          )
+        : [];
+      const walletTransactions = Array.isArray(d.wallet_transactions)
+        ? (d.wallet_transactions as Record<string, unknown>[])
+        : [];
+      const callTransactions = toPaginatedResponse<
+        Record<string, unknown>,
+        CallTransaction
+      >((d.call_transactions as Record<string, unknown>) ?? {}, (tx) =>
+        mapCallTransaction({
+          ...tx,
+          organization: { id: org.id, name: org.name },
+        })
+      );
+      const campaigns = toPaginatedResponse<Record<string, unknown>, Campaign>(
+        campaignsRes,
+        (c) => mapCampaign(c)
+      ).data;
 
-  const getOrganizationById = useCallback(
-    (id: string) => {
-      assertPermission(currentUser?.role, "organizations.view");
-      return db.organizations.find((o) => o.id === id);
+      return {
+        organization: org,
+        agents,
+        walletTransactions,
+        packagePurchases,
+        callTransactions,
+        campaigns,
+      };
     },
-    [currentUser?.role, db.organizations]
+    []
   );
 
   const createOrganization = useCallback(
-    (input: {
+    async (input: {
       name: string;
       contact_email: string;
       industry: string;
@@ -625,43 +861,30 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       wallet_balance_credits: number;
       features: Organization["features"];
     }) => {
-      assertPermission(currentUser?.role, "organizations.create");
-      const now = new Date().toISOString();
-      const slug = input.name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-      const created: Organization = {
-        id: `org_${String(db.organizations.length + 1).padStart(3, "0")}`,
-        name: input.name.trim(),
-        slug,
-        contact_email: input.contact_email.trim(),
-        industry: input.industry,
-        status: "active",
-        deleted_at: null,
-        wallet_balance_credits: input.wallet_balance_credits,
-        concurrency_limit: input.concurrency_limit,
-        features: input.features,
-        created_at: now,
-        updated_at: now,
-      };
-      setDb((prev) => ({
-        ...prev,
-        organizations: [created, ...prev.organizations],
-      }));
-      if (currentUser) {
-        appendAudit(
-          currentUser,
-          "organization.created",
-          "Organization",
-          created.id,
-          `Created organization '${created.name}'`
-        );
-      }
-      return created;
+      const res = await apiFetch<{ data: Record<string, unknown> }>(
+        "/organizations",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            name: input.name,
+            email: input.contact_email,
+            concurrency_limit: input.concurrency_limit,
+            wallet_balance: input.wallet_balance_credits,
+            feature_sms: input.features.sms,
+            feature_call_transfer: input.features.call_transfer,
+            feature_caller_memory: input.features.caller_memory,
+          }),
+        }
+      );
+      const mapped = mapOrganization(res.data);
+      setAllOrganizations((prev) => [mapped, ...prev]);
+      return mapped;
     },
-    [currentUser, db.organizations.length, appendAudit]
+    []
   );
 
   const updateOrganization = useCallback(
-    (
+    async (
       id: string,
       patch: Partial<
         Pick<
@@ -675,559 +898,625 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         >
       >
     ) => {
-      assertPermission(currentUser?.role, "organizations.edit");
-      const target = db.organizations.find((o) => o.id === id);
-      if (!target) throw new Error("Organization not found");
-      const updated: Organization = {
-        ...target,
-        ...patch,
-        slug: patch.name
-          ? patch.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")
-          : target.slug,
-        updated_at: new Date().toISOString(),
-      };
-      setDb((prev) => ({
-        ...prev,
-        organizations: prev.organizations.map((o) =>
-          o.id === id ? updated : o
-        ),
-      }));
-      if (currentUser) {
-        appendAudit(
-          currentUser,
-          "organization.updated",
-          "Organization",
-          id,
-          `Updated settings for '${updated.name}'`
-        );
+      const body: Record<string, unknown> = {};
+      if (patch.name !== undefined) body.name = patch.name;
+      if (patch.contact_email !== undefined) body.email = patch.contact_email;
+      if (patch.status !== undefined) body.status = patch.status;
+      if (patch.concurrency_limit !== undefined)
+        body.concurrency_limit = patch.concurrency_limit;
+      if (patch.features !== undefined) {
+        body.feature_sms = patch.features.sms;
+        body.feature_call_transfer = patch.features.call_transfer;
+        body.feature_caller_memory = patch.features.caller_memory;
       }
-      return updated;
+
+      const res = await apiFetch<{ data: Record<string, unknown> }>(
+        `/organizations/${id}`,
+        {
+          method: "PUT",
+          body: JSON.stringify(body),
+        }
+      );
+      const mapped = mapOrganization(res.data);
+      setAllOrganizations((prev) =>
+        prev.map((o) => (o.id === id ? mapped : o))
+      );
+      return mapped;
     },
-    [currentUser, db.organizations, appendAudit]
+    []
   );
 
   const toggleOrganizationStatus = useCallback(
-    (id: string) => {
-      assertPermission(currentUser?.role, "organizations.edit");
-      const target = db.organizations.find((o) => o.id === id);
-      if (!target) throw new Error("Organization not found");
-      const nextStatus: "active" | "inactive" =
-        target.status === "active" ? "inactive" : "active";
-      return updateOrganization(id, { status: nextStatus });
+    async (id: string, currentStatus?: "active" | "inactive") => {
+      const existing = allOrganizations.find((o) => o.id === id);
+      const statusToToggle = currentStatus ?? existing?.status ?? "active";
+      const action = statusToToggle === "active" ? "deactivate" : "activate";
+      const res = await apiFetch<{ data: Record<string, unknown> }>(
+        `/organizations/${id}/${action}`,
+        { method: "POST" }
+      );
+      const mapped = mapOrganization(res.data);
+      setAllOrganizations((prev) =>
+        prev.map((o) => (o.id === id ? mapped : o))
+      );
+      return mapped;
     },
-    [currentUser?.role, db.organizations, updateOrganization]
+    [allOrganizations]
   );
 
-  const softDeleteOrganization = useCallback(
-    (id: string) => {
-      assertPermission(currentUser?.role, "organizations.delete");
-      const now = new Date().toISOString();
-      const target = db.organizations.find((o) => o.id === id);
-      setDb((prev) => ({
-        ...prev,
-        organizations: prev.organizations.map((o) =>
-          o.id === id ? { ...o, deleted_at: now, status: "inactive" } : o
-        ),
-      }));
-      if (currentUser && target) {
-        appendAudit(
-          currentUser,
-          "organization.soft_deleted",
-          "Organization",
-          id,
-          `Soft-deleted organization '${target.name}'`
-        );
-      }
-    },
-    [currentUser, db.organizations, appendAudit]
-  );
+  const softDeleteOrganization = useCallback(async (id: string) => {
+    await apiFetch(`/organizations/${id}`, { method: "DELETE" });
+    setAllOrganizations((prev) => prev.filter((o) => o.id !== id));
+  }, []);
 
-  const restoreOrganization = useCallback(
-    (id: string) => {
-      assertPermission(currentUser?.role, "organizations.delete");
-      const target = db.organizations.find((o) => o.id === id);
-      setDb((prev) => ({
-        ...prev,
-        organizations: prev.organizations.map((o) =>
-          o.id === id ? { ...o, deleted_at: null, status: "active" } : o
-        ),
-      }));
-      if (currentUser && target) {
-        appendAudit(
-          currentUser,
-          "organization.restored",
-          "Organization",
-          id,
-          `Restored soft-deleted organization '${target.name}'`
-        );
-      }
-    },
-    [currentUser, db.organizations, appendAudit]
-  );
+  const restoreOrganization = useCallback(async (id: string) => {
+    const res = await apiFetch<{ data: Record<string, unknown> }>(
+      `/organizations/${id}/restore`,
+      { method: "POST" }
+    );
+    const mapped = mapOrganization(res.data);
+    setAllOrganizations((prev) => [mapped, ...prev.filter((o) => o.id !== id)]);
+  }, []);
 
   const bulkOrganizationAction = useCallback(
-    (ids: string[], action: "activate" | "deactivate" | "soft_delete") => {
-      assertPermission(currentUser?.role, "organizations.bulk");
-      const idSet = new Set(ids);
-      const now = new Date().toISOString();
-      setDb((prev) => ({
-        ...prev,
-        organizations: prev.organizations.map((o) => {
-          if (!idSet.has(o.id)) return o;
-          if (action === "activate")
-            return { ...o, status: "active", updated_at: now };
-          if (action === "deactivate")
-            return { ...o, status: "inactive", updated_at: now };
-          return { ...o, deleted_at: now, status: "inactive", updated_at: now };
-        }),
-      }));
-      if (currentUser) {
-        appendAudit(
-          currentUser,
-          `organization.bulk_${action}`,
-          "Organization",
-          `${ids.length}_records`,
-          `Bulk ${action} executed on ${ids.length} organizations`
-        );
-      }
-      return ids.length;
+    async (
+      ids: string[],
+      action: "activate" | "deactivate" | "soft_delete" | "restore"
+    ) => {
+      const backendAction = action === "soft_delete" ? "delete" : action;
+      const res = await apiFetch<{ affected_count: number }>(
+        "/organizations/bulk-action",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            ids: ids.map((id) => Number(id)),
+            action: backendAction,
+          }),
+        }
+      );
+      await refreshLookups();
+      return res.affected_count ?? ids.length;
     },
-    [currentUser, appendAudit]
+    [refreshLookups]
   );
 
   // Agents
-  const queryAgents = useCallback(
-    (params: AgentQueryParams) => {
-      assertPermission(currentUser?.role, "agents.view");
-      const {
-        page = 1,
-        perPage = 15,
-        search = "",
-        organizationId = "all",
-        status = "all",
-        direction = "all",
-        callType = "all",
-      } = params;
-      const q = search.trim().toLowerCase();
-      const filtered = db.agents.filter((a) => {
-        if (organizationId !== "all" && a.organization_id !== organizationId)
-          return false;
-        if (status !== "all" && a.status !== status) return false;
-        if (direction !== "all" && a.direction !== direction) return false;
-        if (callType !== "all" && a.call_type !== callType) return false;
-        if (q) {
-          const hay = `${a.name} ${a.organization_name} ${a.phone_number} ${a.voice}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
-      return paginate(filtered, page, perPage);
-    },
-    [currentUser?.role, db.agents]
-  );
+  const fetchAgents = useCallback(async (params: AgentQueryParams) => {
+    const qs = buildQueryString({
+      page: params.page ?? 1,
+      per_page: params.perPage ?? 15,
+      search: params.search,
+      organization_id:
+        params.organizationId && params.organizationId !== "all"
+          ? params.organizationId
+          : undefined,
+      status:
+        params.status && params.status !== "all" ? params.status : undefined,
+      direction:
+        params.direction && params.direction !== "all"
+          ? params.direction
+          : undefined,
+      call_type:
+        params.callType && params.callType !== "all"
+          ? params.callType
+          : undefined,
+    });
+    const res = await apiFetch<Record<string, unknown>>(`/agents${qs}`);
+    return toPaginatedResponse<Record<string, unknown>, Agent>(res, mapAgent);
+  }, []);
 
   const createAgent = useCallback(
-    (input: Omit<Agent, "id" | "organization_name" | "created_at">) => {
-      assertPermission(currentUser?.role, "agents.create");
-      const org = db.organizations.find((o) => o.id === input.organization_id);
-      if (!org) throw new Error("Selected organization does not exist");
-      const created: Agent = {
-        ...input,
-        id: `agt_${String(db.agents.length + 1).padStart(3, "0")}`,
-        organization_name: org.name,
-        created_at: new Date().toISOString(),
-      };
-      setDb((prev) => ({
-        ...prev,
-        agents: [created, ...prev.agents],
-      }));
-      if (currentUser) {
-        appendAudit(
-          currentUser,
-          "agent.created",
-          "Agent",
-          created.id,
-          `Created ${created.call_type.toUpperCase()} agent '${created.name}' for ${org.name}`
-        );
-      }
-      return created;
+    async (input: Omit<Agent, "id" | "organization_name" | "created_at">) => {
+      const res = await apiFetch<{ data: Record<string, unknown> }>("/agents", {
+        method: "POST",
+        body: JSON.stringify({
+          organization_id: Number(input.organization_id),
+          name: input.name,
+          phone_number: input.phone_number || null,
+          direction: input.direction,
+          call_type: input.call_type,
+          status: input.status,
+          voice: input.voice,
+          languages: input.languages,
+          call_transfer_enabled: input.call_transfer.enabled,
+          call_transfer_number: input.call_transfer.enabled
+            ? input.call_transfer.target_number
+            : null,
+          call_transfer_conditions: input.call_transfer.enabled
+            ? {
+                mode: input.call_transfer.mode,
+                trigger_condition: input.call_transfer.trigger_condition,
+              }
+            : null,
+        }),
+      });
+      const mapped = mapAgent(res.data);
+      setAllAgents((prev) => [mapped, ...prev]);
+      return mapped;
     },
-    [currentUser, db.organizations, db.agents.length, appendAudit]
+    []
   );
 
   const updateAgent = useCallback(
-    (
+    async (
       id: string,
       patch: Partial<Omit<Agent, "id" | "organization_name" | "created_at">>
     ) => {
-      assertPermission(currentUser?.role, "agents.edit");
-      const existing = db.agents.find((a) => a.id === id);
-      if (!existing) throw new Error("Agent not found");
-      const nextOrg = patch.organization_id
-        ? db.organizations.find((o) => o.id === patch.organization_id)
-        : undefined;
-      const updated: Agent = {
-        ...existing,
-        ...patch,
-        organization_name: nextOrg ? nextOrg.name : existing.organization_name,
-      };
-      setDb((prev) => ({
-        ...prev,
-        agents: prev.agents.map((a) => (a.id === id ? updated : a)),
-      }));
-      if (currentUser) {
-        appendAudit(
-          currentUser,
-          "agent.updated",
-          "Agent",
-          id,
-          `Updated agent '${updated.name}'`
-        );
+      const body: Record<string, unknown> = {};
+      if (patch.organization_id !== undefined)
+        body.organization_id = Number(patch.organization_id);
+      if (patch.name !== undefined) body.name = patch.name;
+      if (patch.phone_number !== undefined)
+        body.phone_number = patch.phone_number || null;
+      if (patch.direction !== undefined) body.direction = patch.direction;
+      if (patch.call_type !== undefined) body.call_type = patch.call_type;
+      if (patch.status !== undefined) body.status = patch.status;
+      if (patch.voice !== undefined) body.voice = patch.voice;
+      if (patch.languages !== undefined) body.languages = patch.languages;
+      if (patch.call_transfer !== undefined) {
+        body.call_transfer_enabled = patch.call_transfer.enabled;
+        body.call_transfer_number = patch.call_transfer.enabled
+          ? patch.call_transfer.target_number
+          : null;
+        body.call_transfer_conditions = patch.call_transfer.enabled
+          ? {
+              mode: patch.call_transfer.mode,
+              trigger_condition: patch.call_transfer.trigger_condition,
+            }
+          : null;
       }
-      return updated;
+
+      const res = await apiFetch<{ data: Record<string, unknown> }>(
+        `/agents/${id}`,
+        {
+          method: "PUT",
+          body: JSON.stringify(body),
+        }
+      );
+      const mapped = mapAgent(res.data);
+      setAllAgents((prev) => prev.map((a) => (a.id === id ? mapped : a)));
+      return mapped;
     },
-    [currentUser, db.agents, db.organizations, appendAudit]
+    []
   );
 
   // Packages & Payments
+  const fetchPackages = useCallback(async () => {
+    const res = await apiFetch<Record<string, unknown>>(
+      "/packages?per_page=100"
+    );
+    const list = toPaginatedResponse<Record<string, unknown>, CreditPackage>(
+      res,
+      mapPackage
+    ).data;
+    setPackages(list);
+    return list;
+  }, []);
+
   const createPackage = useCallback(
-    (input: Omit<CreditPackage, "id" | "created_at">) => {
-      assertPermission(currentUser?.role, "packages.manage");
-      const created: CreditPackage = {
-        ...input,
-        id: `pkg_${String(db.packages.length + 1).padStart(3, "0")}`,
-        created_at: new Date().toISOString(),
-      };
-      setDb((prev) => ({
-        ...prev,
-        packages: [created, ...prev.packages],
-      }));
-      if (currentUser) {
-        appendAudit(
-          currentUser,
-          "package.created",
-          "CreditPackage",
-          created.id,
-          `Created package '${created.name}' ($${created.price_usd} / ${created.credits} credits)`
-        );
-      }
-      return created;
+    async (input: Omit<CreditPackage, "id" | "created_at">) => {
+      const res = await apiFetch<{ data: Record<string, unknown> }>(
+        "/packages",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            name: input.name,
+            description: input.description,
+            price_cents: Math.round(input.price_usd * 100),
+            currency: "usd",
+            credits: input.credits,
+            status: input.status,
+          }),
+        }
+      );
+      const mapped = mapPackage(res.data);
+      setPackages((prev) => [...prev, mapped]);
+      return mapped;
     },
-    [currentUser, db.packages.length, appendAudit]
+    []
   );
 
   const updatePackage = useCallback(
-    (
+    async (
       id: string,
       patch: Partial<Omit<CreditPackage, "id" | "created_at">>
     ) => {
-      assertPermission(currentUser?.role, "packages.manage");
-      const existing = db.packages.find((p) => p.id === id);
-      if (!existing) throw new Error("Package not found");
-      const updated: CreditPackage = { ...existing, ...patch };
-      setDb((prev) => ({
-        ...prev,
-        packages: prev.packages.map((p) => (p.id === id ? updated : p)),
-      }));
-      if (currentUser) {
-        appendAudit(
-          currentUser,
-          "package.updated",
-          "CreditPackage",
-          id,
-          `Updated package '${updated.name}'`
-        );
-      }
-      return updated;
+      const body: Record<string, unknown> = {};
+      if (patch.name !== undefined) body.name = patch.name;
+      if (patch.description !== undefined) body.description = patch.description;
+      if (patch.price_usd !== undefined)
+        body.price_cents = Math.round(patch.price_usd * 100);
+      if (patch.credits !== undefined) body.credits = patch.credits;
+      if (patch.status !== undefined) body.status = patch.status;
+
+      const res = await apiFetch<{ data: Record<string, unknown> }>(
+        `/packages/${id}`,
+        {
+          method: "PUT",
+          body: JSON.stringify(body),
+        }
+      );
+      const mapped = mapPackage(res.data);
+      setPackages((prev) => prev.map((p) => (p.id === id ? mapped : p)));
+      return mapped;
     },
-    [currentUser, db.packages, appendAudit]
+    []
   );
 
-  const deletePackage = useCallback(
-    (id: string) => {
-      assertPermission(currentUser?.role, "packages.manage");
-      const existing = db.packages.find((p) => p.id === id);
-      setDb((prev) => ({
-        ...prev,
-        packages: prev.packages.filter((p) => p.id !== id),
-      }));
-      if (currentUser && existing) {
-        appendAudit(
-          currentUser,
-          "package.deleted",
-          "CreditPackage",
-          id,
-          `Deleted package '${existing.name}'`
-        );
-      }
-    },
-    [currentUser, db.packages, appendAudit]
-  );
+  const deletePackage = useCallback(async (id: string) => {
+    await apiFetch(`/packages/${id}`, { method: "DELETE" });
+    await fetchPackages();
+  }, [fetchPackages]);
 
-  const queryPurchases = useCallback(
-    (params: {
+  const fetchPurchases = useCallback(
+    async (params: {
       page?: number;
       perPage?: number;
       organizationId?: string;
       search?: string;
     }) => {
-      assertPermission(currentUser?.role, "payments.view");
-      const { page = 1, perPage = 12, organizationId = "all", search = "" } =
-        params;
-      const q = search.trim().toLowerCase();
-      const filtered = db.purchases.filter((pur) => {
-        if (organizationId !== "all" && pur.organization_id !== organizationId)
-          return false;
-        if (q) {
-          const hay = `${pur.organization_name} ${pur.package_name} ${pur.stripe_event_id} ${pur.stripe_session_id}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
+      const qs = buildQueryString({
+        page: params.page ?? 1,
+        per_page: params.perPage ?? 10,
+        organization_id:
+          params.organizationId && params.organizationId !== "all"
+            ? params.organizationId
+            : undefined,
       });
-      return paginate(filtered, page, perPage);
+      const res = await apiFetch<Record<string, unknown>>(
+        `/packages/purchases${qs}`
+      );
+      return toPaginatedResponse<Record<string, unknown>, PackagePurchase>(
+        res,
+        mapPurchase
+      );
     },
-    [currentUser?.role, db.purchases]
+    []
   );
 
-  const executeWebhook = useCallback(
-    (input: {
-      eventId: string;
-      sessionId: string;
-      organizationId: string;
-      packageId: string;
-    }): WebhookProcessOutcome => {
-      assertPermission(currentUser?.role, "payments.checkout");
-      let outcomeRef: WebhookProcessOutcome | null = null;
-      setDb((prev) => {
-        const res = processStripeWebhookIdempotent(prev, input);
-        outcomeRef = res.outcome;
-        return {
-          ...prev,
-          organizations: res.organizations,
-          purchases: res.purchases,
-          processedWebhookEvents: res.processedWebhookEvents,
+  const createStripeCheckout = useCallback(
+    async (input: { organizationId: string; packageId: string }) => {
+      const res = await apiFetch<{
+        data: {
+          purchase: Record<string, unknown>;
+          checkout_session_id: string;
+          checkout_url: string;
         };
+      }>("/payments/checkout", {
+        method: "POST",
+        body: JSON.stringify({
+          organization_id: Number(input.organizationId),
+          package_id: Number(input.packageId),
+        }),
       });
-      if (!outcomeRef) {
-        // Compute synchronously against current snapshot if needed
-        const res = processStripeWebhookIdempotent(db, input);
-        outcomeRef = res.outcome;
-      }
-      if (currentUser) {
-        appendAudit(
-          currentUser,
-          outcomeRef.idempotentReplay
-            ? "payment.webhook_duplicate_ignored"
-            : "payment.webhook_credited",
-          "PackagePurchase",
-          input.eventId,
-          outcomeRef.message
-        );
-      }
-      return outcomeRef;
+      return {
+        purchase: mapPurchase(res.data.purchase),
+        checkout_session_id: res.data.checkout_session_id,
+        checkout_url: res.data.checkout_url,
+      };
     },
-    [currentUser, db, appendAudit]
+    []
   );
 
-  const simulateStripeCheckout = useCallback(
-    (input: {
+  const simulateStripeWebhook = useCallback(
+    async (input: {
       organizationId: string;
       packageId: string;
       eventId?: string;
       sessionId?: string;
-    }) => {
-      const randSuffix = Math.random().toString(36).slice(2, 8);
-      return executeWebhook({
+    }): Promise<WebhookProcessOutcome> => {
+      const checkout = await createStripeCheckout({
         organizationId: input.organizationId,
         packageId: input.packageId,
-        eventId: input.eventId || `evt_test_${Date.now().toString(36)}_${randSuffix}`,
-        sessionId: input.sessionId || `cs_test_${Date.now().toString(36)}_${randSuffix}`,
       });
+      const eventId =
+        input.eventId ||
+        `evt_sim_${Date.now().toString(36)}_${Math.random()
+          .toString(36)
+          .slice(2, 6)}`;
+      const sessionId = input.sessionId || checkout.checkout_session_id;
+
+      const webhookRes = await apiFetch<{
+        status?: string;
+        message?: string;
+      }>("/webhooks/stripe", {
+        method: "POST",
+        body: JSON.stringify({
+          id: eventId,
+          type: "checkout.session.completed",
+          data: {
+            object: {
+              id: sessionId,
+              payment_intent: `pi_${Date.now().toString(36)}`,
+              metadata: {
+                purchase_id: checkout.purchase.id,
+                organization_id: input.organizationId,
+                package_id: input.packageId,
+              },
+            },
+          },
+        }),
+      });
+
+      await refreshLookups();
+      const org = allOrganizations.find((o) => o.id === input.organizationId);
+      const credited = webhookRes.status !== "duplicate";
+      return {
+        credited,
+        idempotentReplay: webhookRes.status === "duplicate",
+        creditsAdded: credited ? checkout.purchase.credits_added : 0,
+        newWalletBalance: org?.wallet_balance_credits ?? 0,
+        message:
+          webhookRes.message ||
+          "Stripe webhook processed and organization wallet credited.",
+      };
     },
-    [executeWebhook]
+    [allOrganizations, createStripeCheckout, refreshLookups]
   );
 
   const replayStripeWebhook = useCallback(
-    (input: {
+    async (input: {
       eventId: string;
       sessionId: string;
       organizationId: string;
       packageId: string;
-    }) => executeWebhook(input),
-    [executeWebhook]
+    }): Promise<WebhookProcessOutcome> => {
+      const webhookRes = await apiFetch<{
+        status?: string;
+        message?: string;
+      }>("/webhooks/stripe", {
+        method: "POST",
+        body: JSON.stringify({
+          id: input.eventId,
+          type: "checkout.session.completed",
+          data: {
+            object: {
+              id: input.sessionId,
+              metadata: {
+                organization_id: input.organizationId,
+                package_id: input.packageId,
+              },
+            },
+          },
+        }),
+      });
+
+      const org = allOrganizations.find((o) => o.id === input.organizationId);
+      const credited =
+        webhookRes.status !== "duplicate" && webhookRes.status === "processed";
+      return {
+        credited,
+        idempotentReplay: webhookRes.status === "duplicate",
+        creditsAdded: 0,
+        newWalletBalance: org?.wallet_balance_credits ?? 0,
+        message:
+          webhookRes.message ||
+          "Duplicate Stripe event ignored safely (idempotent).",
+      };
+    },
+    [allOrganizations]
   );
 
   const updateGatewayKeys = useCallback(
-    (input: {
+    async (input: {
       publishableKey?: string;
       secretKey?: string;
       webhookSecret?: string;
     }) => {
-      assertPermission(currentUser?.role, "payments.keys_manage");
-      const nextConfig: GatewayConfig = {
-        ...db.gatewayConfig,
-        publishable_key_masked: input.publishableKey?.trim()
-          ? maskGatewayKey(input.publishableKey)
-          : db.gatewayConfig.publishable_key_masked,
-        secret_key_masked: input.secretKey?.trim()
-          ? maskGatewayKey(input.secretKey)
-          : db.gatewayConfig.secret_key_masked,
-        webhook_secret_masked: input.webhookSecret?.trim()
-          ? maskGatewayKey(input.webhookSecret)
-          : db.gatewayConfig.webhook_secret_masked,
-        updated_at: new Date().toISOString(),
-        updated_by: currentUser?.email ?? "super_admin",
-      };
-      setDb((prev) => ({
-        ...prev,
-        gatewayConfig: nextConfig,
-      }));
-      if (currentUser) {
-        appendAudit(
-          currentUser,
-          "gateway.keys_rotated",
-          "GatewayConfig",
-          "stripe_test",
-          "Updated encrypted Stripe test gateway credentials (stored encrypted, masked in UI)"
-        );
-      }
-      return nextConfig;
+      const body: Record<string, string> = {};
+      if (input.publishableKey?.trim())
+        body.publishable_key = input.publishableKey.trim();
+      if (input.secretKey?.trim()) body.secret_key = input.secretKey.trim();
+      if (input.webhookSecret?.trim())
+        body.webhook_secret = input.webhookSecret.trim();
+
+      const res = await apiFetch<{ data: Record<string, unknown> }>(
+        "/payment-gateways/stripe",
+        {
+          method: "PUT",
+          body: JSON.stringify(body),
+        }
+      );
+      const mapped = mapGatewayConfig(res.data);
+      setGatewayConfig(mapped);
+      return mapped;
     },
-    [currentUser, db.gatewayConfig, appendAudit]
+    []
   );
 
   // Finance
-  const filterTransactions = useCallback(
-    (params: TransactionQueryParams) => {
-      assertPermission(currentUser?.role, "finance.view");
-      const {
-        search = "",
-        organizationId = "all",
-        agentId = "all",
-        dateFrom = "",
-        dateTo = "",
-        profitFilter = "all",
-      } = params;
-      const q = search.trim().toLowerCase();
-
-      return db.transactions.filter((tx) => {
-        if (organizationId !== "all" && tx.organization_id !== organizationId)
-          return false;
-        if (agentId !== "all" && tx.agent_id !== agentId) return false;
-        if (dateFrom && tx.created_at.slice(0, 10) < dateFrom) return false;
-        if (dateTo && tx.created_at.slice(0, 10) > dateTo) return false;
-        if (profitFilter === "profit" && tx.profit_usd <= 0) return false;
-        if (profitFilter === "loss" && tx.profit_usd >= 0) return false;
-        if (q) {
-          const hay = `${tx.id} ${tx.organization_name} ${tx.agent_name}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
+  const fetchTransactions = useCallback(
+    async (params: TransactionQueryParams) => {
+      const qs = buildQueryString({
+        page: params.page ?? 1,
+        per_page: params.perPage ?? 20,
+        search: params.search,
+        organization_id:
+          params.organizationId && params.organizationId !== "all"
+            ? params.organizationId
+            : undefined,
+        agent_id:
+          params.agentId && params.agentId !== "all"
+            ? params.agentId
+            : undefined,
+        date_from: params.dateFrom,
+        date_to: params.dateTo,
+        outcome:
+          params.profitFilter && params.profitFilter !== "all"
+            ? params.profitFilter
+            : undefined,
       });
+      const res = await apiFetch<Record<string, unknown>>(
+        `/finance/ledger${qs}`
+      );
+      const paginated = toPaginatedResponse<
+        Record<string, unknown>,
+        CallTransaction
+      >(res, mapCallTransaction);
+      return {
+        ...paginated,
+        summary: (res.summary as LedgerSummary) ?? {
+          total_calls: 0,
+          total_duration_seconds: 0,
+          total_cost: 0,
+          total_revenue: 0,
+          total_profit: 0,
+          margin_percent: 0,
+        },
+      };
     },
-    [currentUser?.role, db.transactions]
+    []
   );
 
-  const queryTransactions = useCallback(
-    (params: TransactionQueryParams) => {
-      const list = filterTransactions(params);
-      return paginate(list, params.page ?? 1, params.perPage ?? 20);
+  const exportTransactionsCsv = useCallback(
+    async (params: TransactionQueryParams) => {
+      const qs = buildQueryString({
+        search: params.search,
+        organization_id:
+          params.organizationId && params.organizationId !== "all"
+            ? params.organizationId
+            : undefined,
+        agent_id:
+          params.agentId && params.agentId !== "all"
+            ? params.agentId
+            : undefined,
+        date_from: params.dateFrom,
+        date_to: params.dateTo,
+        outcome:
+          params.profitFilter && params.profitFilter !== "all"
+            ? params.profitFilter
+            : undefined,
+      });
+      await apiDownload(`/finance/ledger/export${qs}`, "finance-call-ledger.csv");
     },
-    [filterTransactions]
+    []
   );
 
-  const getFilteredTransactionsForExport = useCallback(
-    (params: TransactionQueryParams) => {
-      assertPermission(currentUser?.role, "finance.export");
-      return filterTransactions(params);
-    },
-    [currentUser?.role, filterTransactions]
-  );
-
-  const queryOrgFinanceSummaries = useCallback(
-    (params: {
+  const fetchOrgFinanceSummaries = useCallback(
+    async (params: {
       profitFilter?: "all" | "profit" | "loss";
       search?: string;
       sortBy?: "revenue" | "cost" | "profit" | "margin" | "calls";
       sortDir?: "asc" | "desc";
+      page?: number;
+      perPage?: number;
     }) => {
-      assertPermission(currentUser?.role, "finance.view");
-      return computeOrgFinanceSummaries(
-        db.organizations,
-        db.transactions,
-        params
+      const sortMap: Record<string, string> = {
+        revenue: "total_revenue",
+        cost: "total_cost",
+        profit: "total_profit",
+        margin: "margin_percent",
+        calls: "total_calls",
+      };
+      const qs = buildQueryString({
+        page: params.page ?? 1,
+        per_page: params.perPage ?? 50,
+        search: params.search,
+        profit_filter:
+          params.profitFilter === "profit"
+            ? "profit_only"
+            : params.profitFilter === "loss"
+            ? "loss_only"
+            : undefined,
+        sort_by: params.sortBy ? sortMap[params.sortBy] : "total_profit",
+        sort_dir: params.sortDir ?? "desc",
+      });
+      const res = await apiFetch<Record<string, unknown>>(
+        `/finance/organizations${qs}`
+      );
+      return toPaginatedResponse<Record<string, unknown>, OrgFinanceSummary>(
+        res,
+        mapOrgFinanceSummary
       );
     },
-    [currentUser?.role, db.organizations, db.transactions]
+    []
   );
 
   const dispatchMonthlyFinanceEmail = useCallback(
-    (input: { month: string; recipientEmail: string }) => {
-      assertPermission(currentUser?.role, "finance.email_report");
-      const jobId = `job_fin_${Date.now().toString(36)}`;
-      const queuedAt = new Date().toISOString();
-      if (currentUser) {
-        appendAudit(
-          currentUser,
-          "finance.monthly_email_queued",
-          "QueuedJob",
-          jobId,
-          `Queued monthly finance report (${input.month}) to ${input.recipientEmail}`
-        );
-      }
-      return { jobId, queuedAt };
+    async (input: { month: string; recipientEmail: string }) => {
+      return apiFetch<{ message: string }>("/finance/monthly-report/dispatch", {
+        method: "POST",
+        body: JSON.stringify({
+          month: input.month,
+          recipients: input.recipientEmail ? [input.recipientEmail] : undefined,
+        }),
+      });
     },
-    [currentUser, appendAudit]
+    []
   );
 
   // Campaigns
-  const queryCampaigns = useCallback(
-    (params: CampaignQueryParams) => {
-      assertPermission(currentUser?.role, "campaigns.view");
-      const {
-        page = 1,
-        perPage = 10,
-        search = "",
-        organizationId = "all",
-        status = "all",
-      } = params;
-      const q = search.trim().toLowerCase();
-      const filtered = db.campaigns.filter((c) => {
-        if (organizationId !== "all" && c.organization_id !== organizationId)
-          return false;
-        if (status !== "all" && c.status !== status) return false;
-        if (q) {
-          const hay = `${c.name} ${c.organization_name} ${c.agent_name} ${c.outbound_number}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
-      });
-      return paginate(filtered, page, perPage);
-    },
-    [currentUser?.role, db.campaigns]
-  );
+  const fetchCampaigns = useCallback(async (params: CampaignQueryParams) => {
+    const qs = buildQueryString({
+      page: params.page ?? 1,
+      per_page: params.perPage ?? 10,
+      search: params.search,
+      organization_id:
+        params.organizationId && params.organizationId !== "all"
+          ? params.organizationId
+          : undefined,
+      status:
+        params.status && params.status !== "all" ? params.status : undefined,
+    });
+    const res = await apiFetch<Record<string, unknown>>(`/campaigns${qs}`);
+    return toPaginatedResponse<
+      Record<string, unknown>,
+      Campaign & { progress?: CampaignProgressCounts }
+    >(res, (r) => mapCampaign(r));
+  }, []);
 
-  const getCampaignById = useCallback(
-    (id: string) => {
-      assertPermission(currentUser?.role, "campaigns.view");
-      return db.campaigns.find((c) => c.id === id);
+  const fetchCampaignDetail = useCallback(
+    async (
+      id: string,
+      params?: { page?: number; perPage?: number; status?: string; search?: string }
+    ) => {
+      const qs = buildQueryString({
+        page: params?.page ?? 1,
+        per_page: params?.perPage ?? 50,
+        contact_status:
+          params?.status && params.status !== "all" ? params.status : undefined,
+        search: params?.search,
+      });
+      const res = await apiFetch<{
+        data: Record<string, unknown>;
+        progress: CampaignProgressCounts;
+        contacts: Record<string, unknown>;
+      }>(`/campaigns/${id}${qs}`);
+
+      const contactsPage = toPaginatedResponse<
+        Record<string, unknown>,
+        CampaignContact
+      >(res.contacts, mapCampaignContact);
+      const campaign = mapCampaign(res.data, contactsPage.data);
+      campaign.progress = res.progress;
+
+      return {
+        campaign,
+        progress: res.progress,
+        contacts: contactsPage,
+      };
     },
-    [currentUser?.role, db.campaigns]
+    []
   );
 
   const getBusyAgentCampaign = useCallback(
-    (agentId: string) => getActiveCampaignForAgent(db.campaigns, agentId),
-    [db.campaigns]
+    (agentId: string) =>
+      activeCampaignsList.find(
+        (c) =>
+          c.agent_id === agentId &&
+          (c.status === "running" || c.status === "paused")
+      ),
+    [activeCampaignsList]
   );
 
   const preflightContacts = useCallback(
     (organizationId: string, rows: RawContactRow[]) =>
-      preflightCampaignContacts(db.campaigns, organizationId, rows),
-    [db.campaigns]
+      preflightCampaignContacts(activeCampaignsList, organizationId, rows),
+    [activeCampaignsList]
   );
 
   const createCampaign = useCallback(
-    (input: {
+    async (input: {
       name: string;
       organizationId: string;
       agentId: string;
@@ -1240,178 +1529,213 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       }[];
       customColumns: string[];
     }) => {
-      assertPermission(currentUser?.role, "campaigns.create");
-      const org = db.organizations.find((o) => o.id === input.organizationId);
-      if (!org) throw new Error("Organization not found");
-      const agent = db.agents.find((a) => a.id === input.agentId);
-      if (!agent) throw new Error("Agent not found");
-
-      const busyCampaign = getActiveCampaignForAgent(db.campaigns, agent.id);
-      if (busyCampaign) {
-        throw new Error(
-          `Agent '${agent.name}' already has an active campaign ('${busyCampaign.name}'). Only one active campaign per agent is allowed.`
-        );
-      }
-
-      const campId = `cmp_${String(db.campaigns.length + 1).padStart(3, "0")}`;
-      const now = new Date().toISOString();
-
-      const contacts: CampaignContact[] = input.contacts.map((c, idx) => ({
-        id: `${campId}_cnt_${String(idx + 1).padStart(3, "0")}`,
-        campaign_id: campId,
-        phone: c.phone,
-        name: c.name,
-        context: c.context,
-        custom_fields: c.custom_fields,
-        status: "pending",
-        attempts: 0,
-        duration_sec: 0,
-        outcome_note: "Queued for dialer",
-        updated_at: now,
-      }));
-
-      const created: Campaign = {
-        id: campId,
-        name: input.name.trim(),
-        organization_id: org.id,
-        organization_name: org.name,
-        agent_id: agent.id,
-        agent_name: agent.name,
-        outbound_number: input.outboundNumber,
-        status: "running",
-        concurrency_limit: org.concurrency_limit,
-        custom_columns: input.customColumns,
-        contacts,
-        created_at: now,
-        started_at: now,
-        completed_at: null,
-      };
-
-      setDb((prev) => ({
-        ...prev,
-        campaigns: [created, ...prev.campaigns],
-      }));
-      if (currentUser) {
-        appendAudit(
-          currentUser,
-          "campaign.launched",
-          "Campaign",
-          created.id,
-          `Launched outbound campaign '${created.name}' (${contacts.length} contacts, concurrency ${org.concurrency_limit})`
-        );
-      }
-      return created;
+      const res = await apiFetch<{
+        data: Record<string, unknown>;
+        progress?: CampaignProgressCounts;
+      }>("/campaigns", {
+        method: "POST",
+        body: JSON.stringify({
+          organization_id: Number(input.organizationId),
+          agent_id: Number(input.agentId),
+          name: input.name,
+          outbound_number: input.outboundNumber,
+          start_immediately: true,
+          contacts: input.contacts.map((c) => ({
+            phone_number: c.phone,
+            name: c.name,
+            context: c.context,
+            custom_fields: c.custom_fields,
+          })),
+        }),
+      });
+      const mapped = mapCampaign({ ...res.data, progress: res.progress });
+      setActiveCampaignsList((prev) => [mapped, ...prev]);
+      return mapped;
     },
-    [currentUser, db.organizations, db.agents, db.campaigns, appendAudit]
+    []
   );
 
   const controlCampaign = useCallback(
-    (id: string, action: "pause" | "resume" | "stop") => {
-      assertPermission(currentUser?.role, "campaigns.control");
-      const target = db.campaigns.find((c) => c.id === id);
-      if (!target) throw new Error("Campaign not found");
-      const updated = transitionCampaignStatus(target, action);
-      setDb((prev) => ({
-        ...prev,
-        campaigns: prev.campaigns.map((c) => (c.id === id ? updated : c)),
-      }));
-      if (currentUser) {
-        appendAudit(
-          currentUser,
-          `campaign.${action}`,
-          "Campaign",
-          id,
-          `${action.toUpperCase()} executed on campaign '${updated.name}'`
-        );
-      }
-      return updated;
+    async (id: string, action: "pause" | "resume" | "stop") => {
+      const res = await apiFetch<{
+        data: Record<string, unknown>;
+        progress?: CampaignProgressCounts;
+      }>(`/campaigns/${id}/${action}`, {
+        method: "POST",
+      });
+      const mapped = mapCampaign({ ...res.data, progress: res.progress });
+      setActiveCampaignsList((prev) =>
+        prev
+          .map((c) => (c.id === id ? mapped : c))
+          .filter((c) => c.status === "running" || c.status === "paused")
+      );
+      return mapped;
     },
-    [currentUser, db.campaigns, appendAudit]
+    []
+  );
+
+  const exportCampaignReport = useCallback(
+    async (id: string, format: "csv" | "xlsx") => {
+      await apiDownload(
+        `/campaigns/${id}/report?format=${format}`,
+        `campaign-${id}-report.${format}`
+      );
+    },
+    []
   );
 
   // Audit Logs
-  const queryAuditLogs = useCallback(
-    (params: {
+  const fetchAuditLogs = useCallback(
+    async (params: {
       page?: number;
       perPage?: number;
       role?: "all" | AdminRole;
       search?: string;
     }) => {
-      assertPermission(currentUser?.role, "audit_logs.view");
-      const { page = 1, perPage = 15, role = "all", search = "" } = params;
-      const q = search.trim().toLowerCase();
-      const filtered = db.auditLogs.filter((log) => {
-        if (role !== "all" && log.actor_role !== role) return false;
-        if (q) {
-          const hay = `${log.actor_name} ${log.actor_email} ${log.action} ${log.resource_type} ${log.summary}`.toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
+      const qs = buildQueryString({
+        page: params.page ?? 1,
+        per_page: params.perPage ?? 25,
+        action: params.search || undefined,
       });
-      return paginate(filtered, page, perPage);
+      const res = await apiFetch<Record<string, unknown>>(`/audit-logs${qs}`);
+      const mapped = toPaginatedResponse<
+        Record<string, unknown>,
+        AuditLogEntry
+      >(res, mapAuditLog);
+      if (params.role && params.role !== "all") {
+        mapped.data = mapped.data.filter((l) => l.actor_role === params.role);
+      }
+      return mapped;
     },
-    [currentUser?.role, db.auditLogs]
+    []
+  );
+
+  const value = useMemo<PlatformContextValue>(
+    () => ({
+      currentUser,
+      authLoading,
+      pending2faUser,
+      darkMode,
+      toggleDarkMode,
+      startLogin,
+      complete2fa,
+      cancel2fa,
+      logout,
+      switchRoleQuick,
+      setup2fa,
+      confirm2fa,
+      disable2fa,
+      toggleOwn2fa,
+      allOrganizations,
+      allAgents,
+      packages,
+      gatewayConfig,
+      refreshLookups,
+      getDashboardMetrics,
+      fetchDashboardMetrics,
+      fetchOrganizations,
+      exportOrganizationsCsv,
+      fetchOrganizationDetail,
+      createOrganization,
+      updateOrganization,
+      toggleOrganizationStatus,
+      softDeleteOrganization,
+      restoreOrganization,
+      bulkOrganizationAction,
+      fetchAgents,
+      createAgent,
+      updateAgent,
+      fetchPackages,
+      createPackage,
+      updatePackage,
+      deletePackage,
+      fetchPurchases,
+      createStripeCheckout,
+      simulateStripeWebhook,
+      replayStripeWebhook,
+      updateGatewayKeys,
+      fetchTransactions,
+      exportTransactionsCsv,
+      fetchOrgFinanceSummaries,
+      dispatchMonthlyFinanceEmail,
+      fetchCampaigns,
+      fetchCampaignDetail,
+      getBusyAgentCampaign,
+      preflightContacts,
+      createCampaign,
+      controlCampaign,
+      exportCampaignReport,
+      fetchAuditLogs,
+    }),
+    [
+      currentUser,
+      authLoading,
+      pending2faUser,
+      darkMode,
+      toggleDarkMode,
+      startLogin,
+      complete2fa,
+      cancel2fa,
+      logout,
+      switchRoleQuick,
+      setup2fa,
+      confirm2fa,
+      disable2fa,
+      toggleOwn2fa,
+      allOrganizations,
+      allAgents,
+      packages,
+      gatewayConfig,
+      refreshLookups,
+      getDashboardMetrics,
+      fetchDashboardMetrics,
+      fetchOrganizations,
+      exportOrganizationsCsv,
+      fetchOrganizationDetail,
+      createOrganization,
+      updateOrganization,
+      toggleOrganizationStatus,
+      softDeleteOrganization,
+      restoreOrganization,
+      bulkOrganizationAction,
+      fetchAgents,
+      createAgent,
+      updateAgent,
+      fetchPackages,
+      createPackage,
+      updatePackage,
+      deletePackage,
+      fetchPurchases,
+      createStripeCheckout,
+      simulateStripeWebhook,
+      replayStripeWebhook,
+      updateGatewayKeys,
+      fetchTransactions,
+      exportTransactionsCsv,
+      fetchOrgFinanceSummaries,
+      dispatchMonthlyFinanceEmail,
+      fetchCampaigns,
+      fetchCampaignDetail,
+      getBusyAgentCampaign,
+      preflightContacts,
+      createCampaign,
+      controlCampaign,
+      exportCampaignReport,
+      fetchAuditLogs,
+    ]
   );
 
   return (
-    <PlatformContext.Provider
-      value={{
-        currentUser,
-        pending2faUser,
-        darkMode,
-        toggleDarkMode,
-        startLogin,
-        complete2fa,
-        cancel2fa,
-        logout,
-        switchRoleQuick,
-        toggleOwn2fa,
-        allOrganizations: db.organizations,
-        allAgents: db.agents,
-        packages: db.packages,
-        gatewayConfig: db.gatewayConfig,
-        getDashboardMetrics,
-        queryOrganizations,
-        getFilteredOrganizationsForExport,
-        getOrganizationById,
-        createOrganization,
-        updateOrganization,
-        toggleOrganizationStatus,
-        softDeleteOrganization,
-        restoreOrganization,
-        bulkOrganizationAction,
-        queryAgents,
-        createAgent,
-        updateAgent,
-        createPackage,
-        updatePackage,
-        deletePackage,
-        queryPurchases,
-        simulateStripeCheckout,
-        replayStripeWebhook,
-        updateGatewayKeys,
-        queryTransactions,
-        getFilteredTransactionsForExport,
-        queryOrgFinanceSummaries,
-        dispatchMonthlyFinanceEmail,
-        queryCampaigns,
-        getCampaignById,
-        getBusyAgentCampaign,
-        preflightContacts,
-        createCampaign,
-        controlCampaign,
-        queryAuditLogs,
-      }}
-    >
+    <PlatformContext.Provider value={value}>
       {children}
     </PlatformContext.Provider>
   );
 }
 
-export function usePlatform() {
+export function usePlatform(): PlatformContextValue {
   const ctx = useContext(PlatformContext);
   if (!ctx) {
-    throw new Error("usePlatform must be used within PlatformProvider");
+    throw new Error("usePlatform must be used within a PlatformProvider");
   }
   return ctx;
 }

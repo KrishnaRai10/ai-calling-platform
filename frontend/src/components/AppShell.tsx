@@ -105,6 +105,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const {
     currentUser,
+    authLoading,
     darkMode,
     toggleDarkMode,
     logout,
@@ -115,20 +116,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   useEffect(() => {
-    if (!currentUser && pathname !== "/login") {
+    if (!authLoading && !currentUser && pathname !== "/login") {
       router.replace("/login");
     }
-  }, [currentUser, pathname, router]);
+  }, [authLoading, currentUser, pathname, router]);
 
   // Login page renders standalone without sidebar chrome
   if (pathname === "/login") {
     return <>{children}</>;
   }
 
-  if (!currentUser) {
+  if (authLoading || !currentUser) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-500 text-sm">
-        Redirecting to staff sign-in...
+        {authLoading ? "Restoring admin session..." : "Redirecting to staff sign-in..."}
       </div>
     );
   }

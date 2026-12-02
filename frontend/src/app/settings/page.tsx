@@ -85,14 +85,24 @@ export default function SettingsPage() {
             </div>
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
                 const next = !currentUser.two_factor_enabled;
-                toggleOwn2fa(next);
-                notify({
-                  title: next ? "2FA Enabled" : "2FA Disabled",
-                  description: `Updated TOTP setting for ${currentUser.email}.`,
-                  variant: "success",
-                });
+                try {
+                  await toggleOwn2fa(next);
+                  notify({
+                    title: next ? "2FA setup initiated" : "2FA disabled",
+                    description: next
+                      ? "TOTP secret generated on backend. Complete confirmation to enforce at login."
+                      : "Your account no longer requires a TOTP code at sign-in.",
+                    variant: next ? "success" : "info",
+                  });
+                } catch (err) {
+                  notify({
+                    title: "2FA update failed",
+                    description: err instanceof Error ? err.message : "Could not update 2FA.",
+                    variant: "error",
+                  });
+                }
               }}
               className={`shrink-0 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
                 currentUser.two_factor_enabled

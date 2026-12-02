@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Edit3, Package, Plus, Power, Search, Trash2 } from "lucide-react";
 import { Modal } from "@/components/Modal";
 import { Pagination } from "@/components/Pagination";
@@ -9,7 +9,7 @@ import { useToast } from "@/components/ToastProvider";
 import { hasPermission } from "@/lib/rbac";
 import { formatCurrency, formatNumber } from "@/lib/validators";
 import { usePlatform } from "@/services/platformStore";
-import type { CreditPackage } from "@/types";
+import type { CreditPackage, PackagePurchase, PaginatedResponse } from "@/types";
 
 export default function PackagesPage() {
   const {
@@ -18,7 +18,7 @@ export default function PackagesPage() {
     createPackage,
     updatePackage,
     deletePackage,
-    queryPurchases,
+    fetchPurchases,
   } = usePlatform();
   const { notify } = useToast();
 
@@ -27,6 +27,7 @@ export default function PackagesPage() {
 
   const [purchasePage, setPurchasePage] = useState(1);
   const [purchaseSearch, setPurchaseSearch] = useState("");
+  const [purchases, setPurchases] = useState<PaginatedResponse<PackagePurchase> | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<CreditPackage | null>(null);
 
@@ -36,9 +37,18 @@ export default function PackagesPage() {
   const [formCredits, setFormCredits] = useState(5000);
   const [formStatus, setFormStatus] = useState<"active" | "inactive">("active");
 
-  const purchases = canViewPayments
-    ? queryPurchases({ page: purchasePage, perPage: 10, search: purchaseSearch })
-    : null;
+  useEffect(() => {
+    if (!canViewPayments) return;
+    let cancelled = false;
+    void fetchPurchases({ page: purchasePage, perPage: 10, search: purchaseSearch })
+      .then((res) => {
+        if (!cancelled) setPurchases(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [canViewPayments, fetchPurchases, purchasePage, purchaseSearch]);
 
   const openCreate = () => {
     setEditing(null);
@@ -60,11 +70,11 @@ export default function PackagesPage() {
     setModalOpen(true);
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       if (editing) {
-        updatePackage(editing.id, {
+        await updatePackage(editing.id, {
           name: formName,
           description: formDesc,
           price_usd: Number(formPrice),
@@ -77,7 +87,7 @@ export default function PackagesPage() {
           variant: "success",
         });
       } else {
-        createPackage({
+        await createPackage({
           name: formName,
           description: formDesc,
           price_usd: Number(formPrice),

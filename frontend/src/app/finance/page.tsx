@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Building2,
@@ -22,15 +22,16 @@ import {
   formatNumber,
 } from "@/lib/validators";
 import { usePlatform } from "@/services/platformStore";
+import type { CallTransaction, OrgFinanceSummary, PaginatedResponse } from "@/types";
 
 export default function FinancePage() {
   const {
     currentUser,
     allOrganizations,
     allAgents,
-    queryTransactions,
-    getFilteredTransactionsForExport,
-    queryOrgFinanceSummaries,
+    fetchTransactions,
+    exportTransactionsCsv,
+    fetchOrgFinanceSummaries,
     dispatchMonthlyFinanceEmail,
   } = usePlatform();
   const { notify } = useToast();
@@ -48,6 +49,10 @@ export default function FinancePage() {
   const [profitFilter, setProfitFilter] = useState<"all" | "profit" | "loss">(
     "all"
   );
+  const [ledger, setLedger] = useState<PaginatedResponse<CallTransaction>>({
+    data: [],
+    meta: { current_page: 1, per_page: 20, total: 0, last_page: 1 },
+  });
 
   // Org totals state
   const [orgProfitFilter, setOrgProfitFilter] = useState<
@@ -58,12 +63,13 @@ export default function FinancePage() {
     "profit" | "margin" | "revenue" | "cost" | "calls"
   >("profit");
   const [orgSortDir, setOrgSortDir] = useState<"asc" | "desc">("desc");
+  const [orgSummaries, setOrgSummaries] = useState<OrgFinanceSummary[]>([]);
 
   // Queued Monthly Email modal (Bonus)
   const [emailModalOpen, setEmailModalOpen] = useState(false);
   const [emailMonth, setEmailMonth] = useState("2026-11");
   const [recipientEmail, setRecipientEmail] = useState(
-    currentUser?.email ?? "finance@callforce.ai"
+    currentUser?.email ?? "finance@callforce.test"
   );
 
   const canExport = hasPermission(currentUser?.role, "finance.export");
@@ -75,7 +81,27 @@ export default function FinancePage() {
       ? allAgents.slice(0, 60)
       : allAgents.filter((a) => a.organization_id === organizationId);
 
-  const ledger = queryTransactions({
+  useEffect(() => {
+    let cancelled = false;
+    void fetchTransactions({
+      page,
+      perPage,
+      search,
+      organizationId,
+      agentId,
+      dateFrom,
+      dateTo,
+      profitFilter,
+    })
+      .then((res) => {
+        if (!cancelled) setLedger(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    fetchTransactions,
     page,
     perPage,
     search,
@@ -84,18 +110,29 @@ export default function FinancePage() {
     dateFrom,
     dateTo,
     profitFilter,
-  });
+  ]);
 
-  const orgSummaries = queryOrgFinanceSummaries({
-    profitFilter: orgProfitFilter,
-    search: orgSearch,
-    sortBy: orgSortBy,
-    sortDir: orgSortDir,
-  });
+  useEffect(() => {
+    let cancelled = false;
+    void fetchOrgFinanceSummaries({
+      profitFilter: orgProfitFilter,
+      search: orgSearch,
+      sortBy: orgSortBy,
+      sortDir: orgSortDir,
+      perPage: 100,
+    })
+      .then((res) => {
+        if (!cancelled) setOrgSummaries(res.data);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchOrgFinanceSummaries, orgProfitFilter, orgSearch, orgSortBy, orgSortDir]);
 
-  const handleExportLedgerCsv = () => {
+  const handleExportLedgerCsv = async () => {
     try {
-      const rows = getFilteredTransactionsForExport({
+      await exportTransactionsCsv({
         search,
         organizationId,
         agentId,
@@ -103,36 +140,9 @@ export default function FinancePage() {
         dateTo,
         profitFilter,
       });
-      exportToCsv(
-        `callforce-ledger-${new Date().toISOString().slice(0, 10)}.csv`,
-        [
-          "Call ID",
-          "Organization",
-          "Agent",
-          "Direction",
-          "Type",
-          "Duration (sec)",
-          "Cost (USD)",
-          "Revenue (USD)",
-          "Profit (USD)",
-          "Timestamp",
-        ],
-        rows.map((tx) => [
-          tx.id,
-          tx.organization_name,
-          tx.agent_name,
-          tx.direction,
-          tx.call_type,
-          tx.duration_sec,
-          tx.cost_usd,
-          tx.revenue_usd,
-          tx.profit_usd,
-          tx.created_at,
-        ])
-      );
       notify({
         title: "Ledger CSV Exported",
-        description: `Exported ${formatNumber(rows.length)} call transactions.`,
+        description: "Call ledger CSV downloaded from backend.",
         variant: "success",
       });
     } catch (err) {
@@ -175,17 +185,17 @@ export default function FinancePage() {
     });
   };
 
-  const handleDispatchMonthlyEmail = (e: React.FormEvent) => {
+  const handleDispatchMonthlyEmail = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const receipt = dispatchMonthlyFinanceEmail({
+      const receipt = await dispatchMonthlyFinanceEmail({
         month: emailMonth,
         recipientEmail,
       });
       setEmailModalOpen(false);
       notify({
         title: "Monthly Finance Report Queued",
-        description: `Job ${receipt.jobId} dispatched to ${recipientEmail} for ${emailMonth}.`,
+        description: `${receipt.message} (${recipientEmail}, ${emailMonth})`,
         variant: "success",
       });
     } catch (err) {

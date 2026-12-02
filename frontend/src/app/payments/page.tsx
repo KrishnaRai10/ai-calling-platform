@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useState } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   CheckCircle2,
@@ -17,6 +17,7 @@ import { useToast } from "@/components/ToastProvider";
 import { hasPermission } from "@/lib/rbac";
 import { formatCurrency, formatNumber } from "@/lib/validators";
 import { usePlatform } from "@/services/platformStore";
+import type { PackagePurchase, PaginatedResponse } from "@/types";
 
 interface WebhookTestLog {
   timestamp: string;
@@ -38,8 +39,8 @@ function PaymentsContent() {
     allOrganizations,
     packages,
     gatewayConfig,
-    queryPurchases,
-    simulateStripeCheckout,
+    fetchPurchases,
+    simulateStripeWebhook,
     replayStripeWebhook,
     updateGatewayKeys,
   } = usePlatform();
@@ -69,13 +70,45 @@ function PaymentsContent() {
   const [whSecretInput, setWhSecretInput] = useState("");
 
   const [page, setPage] = useState(1);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [purchases, setPurchases] = useState<PaginatedResponse<PackagePurchase>>({
+    data: [],
+    meta: { current_page: 1, per_page: 8, total: 0, last_page: 1 },
+  });
 
   const canCheckout = hasPermission(currentUser?.role, "payments.checkout");
   const canManageKeys = hasPermission(currentUser?.role, "payments.keys_manage");
 
+  useEffect(() => {
+    if (!selectedOrgId && activeOrgs[0]?.id) {
+      setSelectedOrgId(
+        initialOrg && activeOrgs.some((o) => o.id === initialOrg)
+          ? initialOrg
+          : activeOrgs[0].id
+      );
+    }
+  }, [activeOrgs, initialOrg, selectedOrgId]);
+
+  useEffect(() => {
+    if (!selectedPkgId && activePackages[0]?.id) {
+      setSelectedPkgId(activePackages[1]?.id ?? activePackages[0].id);
+    }
+  }, [activePackages, selectedPkgId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchPurchases({ page, perPage: 8 })
+      .then((res) => {
+        if (!cancelled) setPurchases(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchPurchases, page, reloadTick]);
+
   const selectedOrg = activeOrgs.find((o) => o.id === selectedOrgId);
   const selectedPkg = activePackages.find((p) => p.id === selectedPkgId);
-  const purchases = queryPurchases({ page, perPage: 8 });
 
   const openStripeCheckout = () => {
     const suffix = `${Date.now().toString(36)}_${Math.random()
@@ -88,10 +121,10 @@ function PaymentsContent() {
     setCheckoutOpen(true);
   };
 
-  const handleConfirmTestPayment = () => {
+  const handleConfirmTestPayment = async () => {
     if (!pendingSession || !selectedOrg || !selectedPkg) return;
     try {
-      const outcome = simulateStripeCheckout({
+      const outcome = await simulateStripeWebhook({
         organizationId: selectedOrg.id,
         packageId: selectedPkg.id,
         eventId: pendingSession.eventId,
@@ -111,6 +144,7 @@ function PaymentsContent() {
         ...prev,
       ]);
       setCheckoutOpen(false);
+      setReloadTick((t) => t + 1);
       notify({
         title: "Stripe Test Checkout Completed",
         description: outcome.message,
@@ -125,9 +159,9 @@ function PaymentsContent() {
     }
   };
 
-  const handleReplayWebhook = (log: WebhookTestLog) => {
+  const handleReplayWebhook = async (log: WebhookTestLog) => {
     try {
-      const outcome = replayStripeWebhook({
+      const outcome = await replayStripeWebhook({
         eventId: log.eventId,
         sessionId: log.sessionId,
         organizationId: log.organizationId,
@@ -162,10 +196,10 @@ function PaymentsContent() {
     }
   };
 
-  const handleRotateKeys = (e: React.FormEvent) => {
+  const handleRotateKeys = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      updateGatewayKeys({
+      await updateGatewayKeys({
         publishableKey: pubKeyInput,
         secretKey: secKeyInput,
         webhookSecret: whSecretInput,
@@ -181,7 +215,7 @@ function PaymentsContent() {
       });
     } catch (err) {
       notify({
-        title: "Permission denied",
+        title: "Failed to rotate keys",
         description: (err as Error).message,
         variant: "error",
       });

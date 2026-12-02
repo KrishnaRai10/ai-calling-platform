@@ -26,50 +26,67 @@ export default function LoginPage() {
 
   const [selectedRole, setSelectedRole] = useState<AdminRole>("super_admin");
   const [email, setEmail] = useState(DEMO_ADMIN_ACCOUNTS.super_admin.email);
-  const [password, setPassword] = useState("CallForce!2026");
-  const [totpCode, setTotpCode] = useState("424242");
+  const [password, setPassword] = useState("Password123!");
+  const [totpCode, setTotpCode] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   const handleSelectRole = (role: AdminRole) => {
     setSelectedRole(role);
     setEmail(DEMO_ADMIN_ACCOUNTS[role].email);
   };
 
-  const handleSubmitLogin = (e: React.FormEvent) => {
+  const handleSubmitLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = startLogin(selectedRole, email);
-    if (!res.requires2fa) {
+    setSubmitting(true);
+    try {
+      const res = await startLogin(selectedRole, email, password);
+      if (!res.requires2fa) {
+        notify({
+          title: `Signed in as ${ROLE_LABELS[selectedRole]}`,
+          description: "Session authenticated. API permissions loaded.",
+          variant: "success",
+        });
+        router.push("/");
+      } else {
+        notify({
+          title: "2FA Verification Required",
+          description: "Enter your 6-digit TOTP authenticator code to continue.",
+          variant: "info",
+        });
+      }
+    } catch (err) {
       notify({
-        title: `Signed in as ${ROLE_LABELS[selectedRole]}`,
-        description: "Session authenticated. API permissions loaded.",
-        variant: "success",
+        title: "Sign-in failed",
+        description: err instanceof Error ? err.message : "Invalid credentials.",
+        variant: "error",
       });
-      router.push("/");
-    } else {
-      notify({
-        title: "2FA Verification Required",
-        description: "Enter any 6-digit TOTP code (e.g. 424242) to continue.",
-        variant: "info",
-      });
+    } finally {
+      setSubmitting(false);
     }
   };
 
-  const handleVerify2fa = (e: React.FormEvent) => {
+  const handleVerify2fa = async (e: React.FormEvent) => {
     e.preventDefault();
-    const ok = complete2fa(totpCode);
-    if (!ok) {
+    setSubmitting(true);
+    try {
+      const ok = await complete2fa(totpCode);
+      if (!ok) {
+        notify({
+          title: "Invalid 2FA code",
+          description: "Please enter a valid 6-digit authenticator code.",
+          variant: "error",
+        });
+        return;
+      }
       notify({
-        title: "Invalid 2FA code",
-        description: "Please enter a valid 6-digit authenticator code.",
-        variant: "error",
+        title: "2FA Verified — Welcome back",
+        description: `Authenticated as ${ROLE_LABELS[selectedRole]}.`,
+        variant: "success",
       });
-      return;
+      router.push("/");
+    } finally {
+      setSubmitting(false);
     }
-    notify({
-      title: "2FA Verified — Welcome back",
-      description: `Authenticated as ${ROLE_LABELS[selectedRole]}.`,
-      variant: "success",
-    });
-    router.push("/");
   };
 
   return (

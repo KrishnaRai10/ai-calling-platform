@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Activity,
@@ -18,18 +18,54 @@ import { StatusBadge } from "@/components/StatusBadge";
 import { hasPermission } from "@/lib/rbac";
 import { formatCurrency, formatNumber } from "@/lib/validators";
 import { usePlatform } from "@/services/platformStore";
+import type { Campaign, OrgFinanceSummary, PackagePurchase } from "@/types";
 
 export default function DashboardPage() {
-  const { currentUser, getDashboardMetrics, queryCampaigns } = usePlatform();
-  const metrics = getDashboardMetrics();
+  const {
+    currentUser,
+    getDashboardMetrics,
+    fetchDashboardMetrics,
+    fetchCampaigns,
+    fetchPurchases,
+    fetchOrgFinanceSummaries,
+  } = usePlatform();
+
+  const [activeCampaigns, setActiveCampaigns] = useState<Campaign[]>([]);
+  const [recentPurchases, setRecentPurchases] = useState<PackagePurchase[]>([]);
+  const [topOrganizations, setTopOrganizations] = useState<OrgFinanceSummary[]>([]);
+
   const canViewFinancials = hasPermission(
     currentUser?.role,
     "dashboard.view_financials"
   );
-  const activeCampaigns = queryCampaigns({
-    status: "running",
-    perPage: 4,
-  }).data;
+
+  useEffect(() => {
+    if (!currentUser) return;
+    void fetchDashboardMetrics(12).catch(() => {});
+    if (hasPermission(currentUser.role, "campaigns.view")) {
+      void fetchCampaigns({ status: "running", perPage: 4 })
+        .then((res) => setActiveCampaigns(res.data))
+        .catch(() => {});
+    }
+    if (hasPermission(currentUser.role, "payments.view")) {
+      void fetchPurchases({ page: 1, perPage: 5 })
+        .then((res) => setRecentPurchases(res.data))
+        .catch(() => {});
+    }
+    if (hasPermission(currentUser.role, "finance.view")) {
+      void fetchOrgFinanceSummaries({ sortBy: "profit", sortDir: "desc", perPage: 5 })
+        .then((res) => setTopOrganizations(res.data))
+        .catch(() => {});
+    }
+  }, [currentUser, fetchDashboardMetrics, fetchCampaigns, fetchPurchases, fetchOrgFinanceSummaries]);
+
+  const baseMetrics = getDashboardMetrics();
+  const metrics = {
+    ...baseMetrics,
+    activeCampaignsCount: activeCampaigns.length || baseMetrics.activeCampaignsCount,
+    recentPurchases: recentPurchases.length ? recentPurchases : baseMetrics.recentPurchases,
+    topOrganizations: topOrganizations.length ? topOrganizations : baseMetrics.topOrganizations,
+  };
 
   return (
     <div className="space-y-6">
@@ -107,8 +143,10 @@ export default function DashboardPage() {
             </span>
           </div>
           <p className="mt-2 text-xs text-emerald-600 dark:text-emerald-400 font-medium">
-            {Math.round((metrics.activeAgents / metrics.totalAgents) * 100)}%
-            fleet availability
+            {metrics.totalAgents > 0
+              ? Math.round((metrics.activeAgents / metrics.totalAgents) * 100)
+              : 0}
+            % fleet availability
           </p>
         </div>
 

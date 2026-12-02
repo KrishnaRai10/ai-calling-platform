@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useState } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -17,15 +17,12 @@ import {
   ContactStatusBadge,
 } from "@/components/StatusBadge";
 import { useToast } from "@/components/ToastProvider";
+import type { CampaignProgressCounts } from "@/lib/apiClient";
 import { getCampaignStatusCounts } from "@/lib/domainEngine";
 import { hasPermission } from "@/lib/rbac";
-import {
-  exportToCsv,
-  exportToXlsx,
-  formatDuration,
-} from "@/lib/validators";
+import { formatDuration } from "@/lib/validators";
 import { usePlatform } from "@/services/platformStore";
-import type { ContactStatus } from "@/types";
+import type { Campaign, ContactStatus } from "@/types";
 
 const CONTACT_STATUS_ORDER: ContactStatus[] = [
   "pending",
@@ -41,15 +38,51 @@ const CONTACT_STATUS_ORDER: ContactStatus[] = [
 function CampaignDetailContent() {
   const params = useParams<{ id: string }>();
   const campaignId = params?.id ?? "";
-  const { currentUser, getCampaignById, controlCampaign } = usePlatform();
+  const {
+    currentUser,
+    fetchCampaignDetail,
+    controlCampaign,
+    exportCampaignReport,
+  } = usePlatform();
   const { notify } = useToast();
 
   const [statusFilter, setStatusFilter] = useState<"all" | ContactStatus>("all");
   const [search, setSearch] = useState("");
+  const [reloadTick, setReloadTick] = useState(0);
+  const [campaign, setCampaign] = useState<
+    (Campaign & { progress?: CampaignProgressCounts }) | null
+  >(null);
+  const [loading, setLoading] = useState(true);
 
-  const campaign = getCampaignById(campaignId);
   const canControl = hasPermission(currentUser?.role, "campaigns.control");
   const canExport = hasPermission(currentUser?.role, "campaigns.export");
+
+  useEffect(() => {
+    if (!campaignId) return;
+    let cancelled = false;
+    setLoading(true);
+    void fetchCampaignDetail(campaignId, { perPage: 100 })
+      .then((res) => {
+        if (!cancelled) setCampaign(res.campaign);
+      })
+      .catch(() => {
+        if (!cancelled) setCampaign(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchCampaignDetail, campaignId, reloadTick]);
+
+  if (loading && !campaign) {
+    return (
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center text-sm text-slate-500">
+        Loading campaign telemetry...
+      </div>
+    );
+  }
 
   if (!campaign) {
     return (
@@ -66,8 +99,8 @@ function CampaignDetailContent() {
     );
   }
 
-  const counts = getCampaignStatusCounts(campaign.contacts);
-  const total = campaign.contacts.length;
+  const counts = campaign.progress ?? getCampaignStatusCounts(campaign.contacts);
+  const total = campaign.progress?.total ?? campaign.contacts.length;
   const activeLines = counts.dialing + counts.in_progress;
   const finished =
     counts.ended +
@@ -87,40 +120,21 @@ function CampaignDetailContent() {
     return true;
   });
 
-  const handleExport = (format: "csv" | "xlsx") => {
-    const customCols = campaign.custom_columns;
-    const headers = [
-      "Contact ID",
-      "Phone",
-      "Name",
-      "Context",
-      "Status",
-      "Attempts",
-      "Duration (sec)",
-      "Outcome",
-      ...customCols,
-    ];
-    const rows = campaign.contacts.map((c) => [
-      c.id,
-      c.phone,
-      c.name,
-      c.context,
-      c.status,
-      c.attempts,
-      c.duration_sec,
-      c.outcome_note ?? "",
-      ...customCols.map((col) => c.custom_fields[col] ?? ""),
-    ]);
-    if (format === "csv") {
-      exportToCsv(`campaign-${campaign.id}.csv`, headers, rows);
-    } else {
-      exportToXlsx(`campaign-${campaign.id}.xlsx`, "Contacts", headers, rows);
+  const handleExport = async (format: "csv" | "xlsx") => {
+    try {
+      await exportCampaignReport(campaign.id, format);
+      notify({
+        title: `Downloaded ${format.toUpperCase()} report`,
+        description: `${campaign.name} (${total} rows)`,
+        variant: "success",
+      });
+    } catch (err) {
+      notify({
+        title: "Export failed",
+        description: (err as Error).message,
+        variant: "error",
+      });
     }
-    notify({
-      title: `Downloaded ${format.toUpperCase()} report`,
-      description: `${campaign.name} (${total} rows)`,
-      variant: "success",
-    });
   };
 
   return (
@@ -161,7 +175,10 @@ function CampaignDetailContent() {
           {canControl && campaign.status === "running" && (
             <button
               type="button"
-              onClick={() => controlCampaign(campaign.id, "pause")}
+              onClick={async () => {
+                await controlCampaign(campaign.id, "pause");
+                setReloadTick((t) => t + 1);
+              }}
               className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-600 transition"
             >
               <Pause className="h-3.5 w-3.5" />
@@ -171,7 +188,10 @@ function CampaignDetailContent() {
           {canControl && campaign.status === "paused" && (
             <button
               type="button"
-              onClick={() => controlCampaign(campaign.id, "resume")}
+              onClick={async () => {
+                await controlCampaign(campaign.id, "resume");
+                setReloadTick((t) => t + 1);
+              }}
               className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition"
             >
               <Play className="h-3.5 w-3.5" />
@@ -182,7 +202,10 @@ function CampaignDetailContent() {
             (campaign.status === "running" || campaign.status === "paused") && (
               <button
                 type="button"
-                onClick={() => controlCampaign(campaign.id, "stop")}
+                onClick={async () => {
+                  await controlCampaign(campaign.id, "stop");
+                  setReloadTick((t) => t + 1);
+                }}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-rose-700 transition"
               >
                 <Square className="h-3.5 w-3.5" />

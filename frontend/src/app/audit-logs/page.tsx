@@ -1,24 +1,33 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ScrollText, Search } from "lucide-react";
 import { Pagination } from "@/components/Pagination";
 import { RoleBadge } from "@/components/StatusBadge";
 import { usePlatform } from "@/services/platformStore";
-import type { AdminRole } from "@/types";
+import type { AdminRole, AuditLogEntry, PaginatedResponse } from "@/types";
 
 export default function AuditLogsPage() {
-  const { queryAuditLogs } = usePlatform();
+  const { fetchAuditLogs } = usePlatform();
   const [page, setPage] = useState(1);
   const [role, setRole] = useState<"all" | AdminRole>("all");
   const [search, setSearch] = useState("");
-
-  const result = queryAuditLogs({
-    page,
-    perPage: 15,
-    role,
-    search,
+  const [result, setResult] = useState<PaginatedResponse<AuditLogEntry>>({
+    data: [],
+    meta: { current_page: 1, per_page: 15, total: 0, last_page: 1 },
   });
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchAuditLogs({ page, perPage: 15, role, search })
+      .then((res) => {
+        if (!cancelled) setResult(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchAuditLogs, page, role, search]);
 
   return (
     <div className="space-y-6">

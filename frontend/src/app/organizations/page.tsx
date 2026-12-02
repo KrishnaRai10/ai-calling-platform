@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Download,
@@ -17,15 +17,15 @@ import { Pagination } from "@/components/Pagination";
 import { StatusBadge } from "@/components/StatusBadge";
 import { useToast } from "@/components/ToastProvider";
 import { hasPermission } from "@/lib/rbac";
-import { exportToCsv, formatNumber } from "@/lib/validators";
+import { formatNumber } from "@/lib/validators";
 import { usePlatform } from "@/services/platformStore";
-import type { Organization } from "@/types";
+import type { Organization, PaginatedResponse } from "@/types";
 
 export default function OrganizationsPage() {
   const {
     currentUser,
-    queryOrganizations,
-    getFilteredOrganizationsForExport,
+    fetchOrganizations,
+    exportOrganizationsCsv,
     createOrganization,
     updateOrganization,
     toggleOrganizationStatus,
@@ -46,6 +46,13 @@ export default function OrganizationsPage() {
   const [featureMemory, setFeatureMemory] = useState(false);
   const [sortBy, setSortBy] = useState<"created_at" | "name" | "wallet_balance_credits">("created_at");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [reloadTick, setReloadTick] = useState(0);
+  const [result, setResult] = useState<
+    PaginatedResponse<Organization & { agents_count: number }>
+  >({
+    data: [],
+    meta: { current_page: 1, per_page: 12, total: 0, last_page: 1 },
+  });
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [modalOpen, setModalOpen] = useState(false);
@@ -66,7 +73,30 @@ export default function OrganizationsPage() {
   const canBulk = hasPermission(currentUser?.role, "organizations.bulk");
   const canExport = hasPermission(currentUser?.role, "organizations.export");
 
-  const result = queryOrganizations({
+  useEffect(() => {
+    let cancelled = false;
+    void fetchOrganizations({
+      page,
+      perPage,
+      search,
+      status,
+      dateFrom,
+      dateTo,
+      featureSms,
+      featureTransfer,
+      featureMemory,
+      sortBy,
+      sortDir,
+    })
+      .then((res) => {
+        if (!cancelled) setResult(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    fetchOrganizations,
     page,
     perPage,
     search,
@@ -78,7 +108,8 @@ export default function OrganizationsPage() {
     featureMemory,
     sortBy,
     sortDir,
-  });
+    reloadTick,
+  ]);
 
   const openCreateModal = () => {
     setEditingOrg(null);
@@ -106,11 +137,11 @@ export default function OrganizationsPage() {
     setModalOpen(true);
   };
 
-  const handleSaveOrg = (e: React.FormEvent) => {
+  const handleSaveOrg = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
       if (editingOrg) {
-        updateOrganization(editingOrg.id, {
+        await updateOrganization(editingOrg.id, {
           name: formName,
           contact_email: formEmail,
           industry: formIndustry,
@@ -127,7 +158,7 @@ export default function OrganizationsPage() {
           variant: "success",
         });
       } else {
-        createOrganization({
+        await createOrganization({
           name: formName,
           contact_email: formEmail,
           industry: formIndustry,
@@ -148,6 +179,7 @@ export default function OrganizationsPage() {
         });
       }
       setModalOpen(false);
+      setReloadTick((t) => t + 1);
     } catch (err) {
       notify({
         title: "Action failed",
@@ -173,11 +205,12 @@ export default function OrganizationsPage() {
     );
   };
 
-  const handleBulk = (action: "activate" | "deactivate" | "soft_delete") => {
+  const handleBulk = async (action: "activate" | "deactivate" | "soft_delete") => {
     if (selectedIds.length === 0) return;
     try {
-      const count = bulkOrganizationAction(selectedIds, action);
+      const count = await bulkOrganizationAction(selectedIds, action);
       setSelectedIds([]);
+      setReloadTick((t) => t + 1);
       notify({
         title: `Bulk ${action.replace("_", " ")} complete`,
         description: `Applied to ${count} selected organization(s).`,
@@ -185,16 +218,16 @@ export default function OrganizationsPage() {
       });
     } catch (err) {
       notify({
-        title: "Permission denied",
+        title: "Action failed",
         description: (err as Error).message,
         variant: "error",
       });
     }
   };
 
-  const handleExportCsv = () => {
+  const handleExportCsv = async () => {
     try {
-      const rows = getFilteredOrganizationsForExport({
+      await exportOrganizationsCsv({
         search,
         status,
         dateFrom,
@@ -205,40 +238,9 @@ export default function OrganizationsPage() {
         sortBy,
         sortDir,
       });
-      exportToCsv(
-        `callforce-organizations-${new Date().toISOString().slice(0, 10)}.csv`,
-        [
-          "ID",
-          "Name",
-          "Email",
-          "Industry",
-          "Status",
-          "Wallet Credits",
-          "Concurrency Limit",
-          "Agents",
-          "SMS",
-          "Call Transfer",
-          "Caller Memory",
-          "Created At",
-        ],
-        rows.map((o) => [
-          o.id,
-          o.name,
-          o.contact_email,
-          o.industry,
-          o.deleted_at ? "soft_deleted" : o.status,
-          o.wallet_balance_credits,
-          o.concurrency_limit,
-          o.agents_count,
-          o.features.sms,
-          o.features.call_transfer,
-          o.features.caller_memory,
-          o.created_at,
-        ])
-      );
       notify({
         title: "CSV Exported",
-        description: `Exported ${rows.length} organization records.`,
+        description: "Organizations export downloaded from backend.",
         variant: "success",
       });
     } catch (err) {
@@ -553,8 +555,9 @@ export default function OrganizationsPage() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                toggleOrganizationStatus(org.id);
+                              onClick={async () => {
+                                await toggleOrganizationStatus(org.id, org.status);
+                                setReloadTick((t) => t + 1);
                                 notify({
                                   title: `Organization ${
                                     org.status === "active"
@@ -579,8 +582,9 @@ export default function OrganizationsPage() {
                         {canDelete && !org.deleted_at && (
                           <button
                             type="button"
-                            onClick={() => {
-                              softDeleteOrganization(org.id);
+                            onClick={async () => {
+                              await softDeleteOrganization(org.id);
+                              setReloadTick((t) => t + 1);
                               notify({
                                 title: "Soft deleted organization",
                                 description: `${org.name} moved to Soft Deleted archive.`,
@@ -596,8 +600,9 @@ export default function OrganizationsPage() {
                         {canDelete && org.deleted_at && (
                           <button
                             type="button"
-                            onClick={() => {
-                              restoreOrganization(org.id);
+                            onClick={async () => {
+                              await restoreOrganization(org.id);
+                              setReloadTick((t) => t + 1);
                               notify({
                                 title: "Organization restored",
                                 description: `${org.name} restored to Active.`,

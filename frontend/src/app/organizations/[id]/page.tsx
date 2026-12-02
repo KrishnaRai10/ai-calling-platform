@@ -1,6 +1,6 @@
 "use client";
 
-import React, { Suspense, useState } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -19,28 +19,49 @@ import {
   formatDuration,
   formatNumber,
 } from "@/lib/validators";
-import { usePlatform } from "@/services/platformStore";
+import { usePlatform, type OrganizationDetailData } from "@/services/platformStore";
 
 function OrganizationDetailContent() {
   const params = useParams<{ id: string }>();
   const orgId = params?.id ?? "";
-  const {
-    currentUser,
-    getOrganizationById,
-    queryAgents,
-    queryPurchases,
-    queryTransactions,
-    queryCampaigns,
-  } = usePlatform();
+  const { currentUser, fetchOrganizationDetail } = usePlatform();
 
   const [tab, setTab] = useState<"agents" | "wallet" | "transactions" | "campaigns">("agents");
   const [txPage, setTxPage] = useState(1);
+  const [detail, setDetail] = useState<OrganizationDetailData | null>(null);
+  const [loading, setLoading] = useState(true);
 
-  const org = getOrganizationById(orgId);
   const canFinance = hasPermission(currentUser?.role, "finance.view");
   const canPayments = hasPermission(currentUser?.role, "payments.view");
 
-  if (!org) {
+  useEffect(() => {
+    if (!orgId) return;
+    let cancelled = false;
+    setLoading(true);
+    void fetchOrganizationDetail(orgId, txPage)
+      .then((res) => {
+        if (!cancelled) setDetail(res);
+      })
+      .catch(() => {
+        if (!cancelled) setDetail(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchOrganizationDetail, orgId, txPage]);
+
+  if (loading && !detail) {
+    return (
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center text-sm text-slate-500">
+        Loading organization details...
+      </div>
+    );
+  }
+
+  if (!detail) {
     return (
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center">
         <p className="text-sm font-semibold">Organization not found</p>
@@ -55,14 +76,11 @@ function OrganizationDetailContent() {
     );
   }
 
-  const agents = queryAgents({ organizationId: org.id, perPage: 50 }).data;
-  const purchases = canPayments
-    ? queryPurchases({ organizationId: org.id, perPage: 25 }).data
-    : [];
-  const transactions = canFinance
-    ? queryTransactions({ organizationId: org.id, page: txPage, perPage: 15 })
-    : null;
-  const campaigns = queryCampaigns({ organizationId: org.id, perPage: 25 }).data;
+  const org = detail.organization;
+  const agents = detail.agents;
+  const purchases = canPayments ? detail.packagePurchases : [];
+  const transactions = canFinance ? detail.callTransactions : null;
+  const campaigns = detail.campaigns;
 
   return (
     <div className="space-y-6">

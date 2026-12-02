@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -18,14 +18,12 @@ import { Modal } from "@/components/Modal";
 import { Pagination } from "@/components/Pagination";
 import { CampaignStatusBadge } from "@/components/StatusBadge";
 import { useToast } from "@/components/ToastProvider";
-import {
-  getCampaignStatusCounts,
-} from "@/lib/domainEngine";
+import type { CampaignProgressCounts } from "@/lib/apiClient";
+import { getCampaignStatusCounts } from "@/lib/domainEngine";
 import { hasPermission } from "@/lib/rbac";
 import {
   CAMPAIGN_MAX_CONTACTS,
   exportToCsv,
-  exportToXlsx,
   isValidE164,
   normalizePhone,
   parseContactSpreadsheet,
@@ -33,18 +31,21 @@ import {
   type RawContactRow,
 } from "@/lib/validators";
 import { usePlatform } from "@/services/platformStore";
-import type { Campaign, CampaignStatus } from "@/types";
+import type { Campaign, CampaignStatus, PaginatedResponse } from "@/types";
+
+type CampaignRow = Campaign & { progress?: CampaignProgressCounts };
 
 export default function CampaignsPage() {
   const {
     currentUser,
     allOrganizations,
     allAgents,
-    queryCampaigns,
+    fetchCampaigns,
     getBusyAgentCampaign,
     preflightContacts,
     createCampaign,
     controlCampaign,
+    exportCampaignReport,
   } = usePlatform();
   const { notify } = useToast();
 
@@ -52,6 +53,11 @@ export default function CampaignsPage() {
   const [search, setSearch] = useState("");
   const [organizationId, setOrganizationId] = useState("all");
   const [status, setStatus] = useState<"all" | CampaignStatus>("all");
+  const [reloadTick, setReloadTick] = useState(0);
+  const [result, setResult] = useState<PaginatedResponse<CampaignRow>>({
+    data: [],
+    meta: { current_page: 1, per_page: 10, total: 0, last_page: 1 },
+  });
 
   // Create Campaign Modal State
   const [createOpen, setCreateOpen] = useState(false);
@@ -74,13 +80,23 @@ export default function CampaignsPage() {
     [allOrganizations]
   );
 
-  const result = queryCampaigns({
-    page,
-    perPage: 10,
-    search,
-    organizationId,
-    status,
-  });
+  useEffect(() => {
+    let cancelled = false;
+    void fetchCampaigns({
+      page,
+      perPage: 10,
+      search,
+      organizationId,
+      status,
+    })
+      .then((res) => {
+        if (!cancelled) setResult(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchCampaigns, page, search, organizationId, status, reloadTick]);
 
   const orgAgents = useMemo(
     () =>
@@ -239,7 +255,7 @@ export default function CampaignsPage() {
     );
   };
 
-  const handleLaunchCampaign = (e: React.FormEvent) => {
+  const handleLaunchCampaign = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanedOutbound = normalizePhone(outboundNumber);
     if (!isValidE164(cleanedOutbound)) {
@@ -259,7 +275,7 @@ export default function CampaignsPage() {
       return;
     }
     try {
-      const created = createCampaign({
+      const created = await createCampaign({
         name: campName,
         organizationId: campOrgId,
         agentId: campAgentId,
@@ -268,9 +284,10 @@ export default function CampaignsPage() {
         customColumns: validation.customColumns,
       });
       setCreateOpen(false);
+      setReloadTick((t) => t + 1);
       notify({
         title: "Outbound Campaign Launched",
-        description: `${created.name} dialing ${created.contacts.length} contacts (concurrency ${created.concurrency_limit}).`,
+        description: `${created.name} dialing ${validation.validContacts.length} contacts (concurrency ${created.concurrency_limit}).`,
         variant: "success",
       });
     } catch (err) {
@@ -282,40 +299,21 @@ export default function CampaignsPage() {
     }
   };
 
-  const handleExportCampaign = (camp: Campaign, format: "csv" | "xlsx") => {
-    const customCols = camp.custom_columns;
-    const headers = [
-      "Contact ID",
-      "Phone",
-      "Name",
-      "Context",
-      "Status",
-      "Attempts",
-      "Duration (sec)",
-      "Outcome",
-      ...customCols,
-    ];
-    const rows = camp.contacts.map((c) => [
-      c.id,
-      c.phone,
-      c.name,
-      c.context,
-      c.status,
-      c.attempts,
-      c.duration_sec,
-      c.outcome_note ?? "",
-      ...customCols.map((col) => c.custom_fields[col] ?? ""),
-    ]);
-    if (format === "csv") {
-      exportToCsv(`campaign-${camp.id}-report.csv`, headers, rows);
-    } else {
-      exportToXlsx(`campaign-${camp.id}-report.xlsx`, "Campaign Report", headers, rows);
+  const handleExportCampaign = async (camp: CampaignRow, format: "csv" | "xlsx") => {
+    try {
+      await exportCampaignReport(camp.id, format);
+      notify({
+        title: `Exported ${format.toUpperCase()} Report`,
+        description: `${camp.name} report downloaded from backend.`,
+        variant: "success",
+      });
+    } catch (err) {
+      notify({
+        title: "Export failed",
+        description: (err as Error).message,
+        variant: "error",
+      });
     }
-    notify({
-      title: `Exported ${format.toUpperCase()} Report`,
-      description: `${camp.name} (${camp.contacts.length} contacts)`,
-      variant: "success",
-    });
   };
 
   const selectedAgentBusy = campAgentId
@@ -416,8 +414,8 @@ export default function CampaignsPage() {
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {result.data.map((camp) => {
-                const counts = getCampaignStatusCounts(camp.contacts);
-                const total = camp.contacts.length;
+                const counts = camp.progress ?? getCampaignStatusCounts(camp.contacts);
+                const total = camp.progress?.total ?? camp.contacts.length;
                 const finished =
                   counts.ended +
                   counts.declined +
@@ -485,8 +483,9 @@ export default function CampaignsPage() {
                         {canControl && camp.status === "running" && (
                           <button
                             type="button"
-                            onClick={() => {
-                              controlCampaign(camp.id, "pause");
+                            onClick={async () => {
+                              await controlCampaign(camp.id, "pause");
+                              setReloadTick((t) => t + 1);
                               notify({
                                 title: "Campaign Paused",
                                 description: camp.name,
@@ -502,8 +501,9 @@ export default function CampaignsPage() {
                         {canControl && camp.status === "paused" && (
                           <button
                             type="button"
-                            onClick={() => {
-                              controlCampaign(camp.id, "resume");
+                            onClick={async () => {
+                              await controlCampaign(camp.id, "resume");
+                              setReloadTick((t) => t + 1);
                               notify({
                                 title: "Campaign Resumed",
                                 description: camp.name,
@@ -521,8 +521,9 @@ export default function CampaignsPage() {
                             camp.status === "paused") && (
                             <button
                               type="button"
-                              onClick={() => {
-                                controlCampaign(camp.id, "stop");
+                              onClick={async () => {
+                                await controlCampaign(camp.id, "stop");
+                                setReloadTick((t) => t + 1);
                                 notify({
                                   title: "Campaign Stopped",
                                   description:
