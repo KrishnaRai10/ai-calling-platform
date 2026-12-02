@@ -69,9 +69,9 @@ class DatabaseSeeder extends Seeder
             'display_name' => 'Stripe (Test Mode)',
             'is_active' => true,
             'is_test_mode' => true,
-            'publishable_key' => 'pk_test_51FakeCallForcePublishableKey0001',
-            'secret_key' => 'sk_test_51FakeCallForceSecretKey0001',
-            'webhook_secret' => 'whsec_FakeCallForceWebhookSecret0001',
+            'publishable_key' => config('services.stripe.key'),
+            'secret_key'      => config('services.stripe.secret'),
+            'webhook_secret'  => config('services.stripe.webhook_secret'),
         ]);
 
         // 3. Packages
