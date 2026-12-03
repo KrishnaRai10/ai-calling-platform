@@ -8,6 +8,8 @@ use App\Enums\CampaignContactStatus;
 use App\Enums\CampaignStatus;
 use App\Enums\OrganizationStatus;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\V1\CampaignReportRequest;
+use App\Http\Requests\Api\V1\StoreCampaignRequest;
 use App\Jobs\ProcessCampaignBatchJob;
 use App\Models\Agent;
 use App\Models\Campaign;
@@ -88,18 +90,9 @@ class CampaignController extends Controller
         return response()->json($paginator);
     }
 
-    public function store(Request $request): JsonResponse
+    public function store(StoreCampaignRequest $request): JsonResponse
     {
-        $validated = $request->validate([
-            'organization_id' => ['required', 'integer', 'exists:organizations,id'],
-            'agent_id' => ['required', 'integer', 'exists:agents,id'],
-            'name' => ['required', 'string', 'max:255'],
-            'outbound_number' => ['required', 'string', 'regex:/^\+[1-9]\d{6,14}$/'],
-            'concurrency_limit' => ['nullable', 'integer', 'min:1', 'max:100'],
-            'start_immediately' => ['sometimes', 'boolean'],
-            'contacts_file' => ['nullable', 'file', 'mimes:csv,txt,xlsx', 'max:10240'],
-            'contacts' => ['nullable', 'array', 'min:1'],
-        ]);
+        $validated = $request->validated();
 
         if (! $request->hasFile('contacts_file') && empty($validated['contacts'])) {
             throw ValidationException::withMessages([
@@ -361,11 +354,9 @@ class CampaignController extends Controller
         ]);
     }
 
-    public function report(Request $request, Campaign $campaign): StreamedResponse
+    public function report(CampaignReportRequest $request, Campaign $campaign): StreamedResponse
     {
-        $validated = $request->validate([
-            'format' => ['sometimes', Rule::in(['csv', 'xlsx'])],
-        ]);
+        $validated = $request->validated();
 
         return $this->exporter->streamReport($campaign, $validated['format'] ?? 'csv');
     }

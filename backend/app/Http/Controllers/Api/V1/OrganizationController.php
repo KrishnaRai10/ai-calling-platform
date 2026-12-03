@@ -4,6 +4,9 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Enums\OrganizationStatus;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\V1\BulkOrganizationActionRequest;
+use App\Http\Requests\Api\V1\StoreOrganizationRequest;
+use App\Http\Requests\Api\V1\UpdateOrganizationRequest;
 use App\Models\Organization;
 use App\Services\AuditLogger;
 use Carbon\CarbonImmutable;
@@ -12,7 +15,6 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
-use Illuminate\Validation\Rule;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -40,20 +42,9 @@ class OrganizationController extends Controller
         );
     }
 
-    public function store(Request $request): JsonResponse
+    public function store(StoreOrganizationRequest $request): JsonResponse
     {
-        $validated = $request->validate([
-            'name' => ['required', 'string', 'max:255'],
-            'slug' => ['nullable', 'string', 'max:255', 'unique:organizations,slug'],
-            'email' => ['required', 'email', 'max:255'],
-            'phone' => ['nullable', 'string', 'regex:/^\+[1-9]\d{6,14}$/'],
-            'status' => ['sometimes', Rule::enum(OrganizationStatus::class)],
-            'wallet_balance' => ['sometimes', 'numeric', 'min:0'],
-            'concurrency_limit' => ['sometimes', 'integer', 'min:1', 'max:200'],
-            'feature_sms' => ['sometimes', 'boolean'],
-            'feature_call_transfer' => ['sometimes', 'boolean'],
-            'feature_caller_memory' => ['sometimes', 'boolean'],
-        ]);
+        $validated = $request->validated();
 
         $slug = $validated['slug'] ?? $this->generateUniqueSlug($validated['name']);
 
@@ -115,21 +106,11 @@ class OrganizationController extends Controller
         ]);
     }
 
-    public function update(Request $request, int $id): JsonResponse
+    public function update(UpdateOrganizationRequest $request, int $id): JsonResponse
     {
         $organization = Organization::withTrashed()->findOrFail($id);
 
-        $validated = $request->validate([
-            'name' => ['sometimes', 'string', 'max:255'],
-            'slug' => ['sometimes', 'string', 'max:255', Rule::unique('organizations', 'slug')->ignore($organization->id)],
-            'email' => ['sometimes', 'email', 'max:255'],
-            'phone' => ['nullable', 'string', 'regex:/^\+[1-9]\d{6,14}$/'],
-            'status' => ['sometimes', Rule::enum(OrganizationStatus::class)],
-            'concurrency_limit' => ['sometimes', 'integer', 'min:1', 'max:200'],
-            'feature_sms' => ['sometimes', 'boolean'],
-            'feature_call_transfer' => ['sometimes', 'boolean'],
-            'feature_caller_memory' => ['sometimes', 'boolean'],
-        ]);
+        $validated = $request->validated();
 
         $old = $organization->only(array_keys($validated));
         $organization->update($validated);
@@ -183,13 +164,9 @@ class OrganizationController extends Controller
         return response()->json(['data' => $organization->fresh()]);
     }
 
-    public function bulkAction(Request $request): JsonResponse
+    public function bulkAction(BulkOrganizationActionRequest $request): JsonResponse
     {
-        $validated = $request->validate([
-            'ids' => ['required', 'array', 'min:1', 'max:200'],
-            'ids.*' => ['integer'],
-            'action' => ['required', Rule::in(['activate', 'deactivate', 'delete', 'restore'])],
-        ]);
+        $validated = $request->validated();
 
         $ids = array_values(array_unique($validated['ids']));
         $action = $validated['action'];

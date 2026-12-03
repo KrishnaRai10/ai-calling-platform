@@ -4,13 +4,14 @@ namespace App\Http\Controllers\Api\V1;
 
 use App\Enums\PackageStatus;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\V1\StorePackageRequest;
+use App\Http\Requests\Api\V1\UpdatePackageRequest;
 use App\Models\Package;
 use App\Models\PackagePurchase;
 use App\Services\AuditLogger;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Validation\Rule;
 use Symfony\Component\HttpFoundation\Response;
 
 class PackageController extends Controller
@@ -37,17 +38,9 @@ class PackageController extends Controller
         return response()->json($query->orderBy('price_cents')->paginate($perPage));
     }
 
-    public function store(Request $request): JsonResponse
+    public function store(StorePackageRequest $request): JsonResponse
     {
-        $validated = $request->validate([
-            'name' => ['required', 'string', 'max:255'],
-            'description' => ['nullable', 'string', 'max:1000'],
-            'price_cents' => ['required', 'integer', 'min:50'],
-            'currency' => ['sometimes', 'string', 'size:3'],
-            'credits' => ['required', 'numeric', 'min:1'],
-            'status' => ['sometimes', Rule::enum(PackageStatus::class)],
-            'stripe_price_id' => ['nullable', 'string', 'max:255'],
-        ]);
+        $validated = $request->validated();
 
         $package = Package::create([
             'name' => $validated['name'],
@@ -69,17 +62,9 @@ class PackageController extends Controller
         return response()->json(['data' => $package->loadCount('purchases')]);
     }
 
-    public function update(Request $request, Package $package): JsonResponse
+    public function update(UpdatePackageRequest $request, Package $package): JsonResponse
     {
-        $validated = $request->validate([
-            'name' => ['sometimes', 'string', 'max:255'],
-            'description' => ['nullable', 'string', 'max:1000'],
-            'price_cents' => ['sometimes', 'integer', 'min:50'],
-            'currency' => ['sometimes', 'string', 'size:3'],
-            'credits' => ['sometimes', 'numeric', 'min:1'],
-            'status' => ['sometimes', Rule::enum(PackageStatus::class)],
-            'stripe_price_id' => ['nullable', 'string', 'max:255'],
-        ]);
+        $validated = $request->validated();
 
         if (isset($validated['currency'])) {
             $validated['currency'] = strtolower($validated['currency']);

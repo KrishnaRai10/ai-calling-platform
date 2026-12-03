@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\V1\DispatchMonthlyReportRequest;
 use App\Jobs\SendMonthlyFinanceReportJob;
 use App\Services\AuditLogger;
 use App\Services\FinanceReportService;
@@ -103,13 +104,9 @@ class FinanceController extends Controller
         return response()->json($paginator);
     }
 
-    public function dispatchMonthlyReport(Request $request): JsonResponse
+    public function dispatchMonthlyReport(DispatchMonthlyReportRequest $request): JsonResponse
     {
-        $validated = $request->validate([
-            'month' => ['nullable', 'date_format:Y-m'],
-            'recipients' => ['nullable', 'array', 'max:20'],
-            'recipients.*' => ['required', 'email'],
-        ]);
+        $validated = $request->validated();
 
         SendMonthlyFinanceReportJob::dispatch(
             $validated['month'] ?? null,

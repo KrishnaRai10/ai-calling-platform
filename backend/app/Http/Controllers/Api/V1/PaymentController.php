@@ -6,6 +6,9 @@ use App\Enums\OrganizationStatus;
 use App\Enums\PackageStatus;
 use App\Enums\PurchaseStatus;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\V1\CheckoutRequest;
+use App\Http\Requests\Api\V1\CompletePublicCheckoutRequest;
+use App\Http\Requests\Api\V1\UpdateGatewayRequest;
 use App\Models\Organization;
 use App\Models\Package;
 use App\Models\PackagePurchase;
@@ -39,20 +42,13 @@ class PaymentController extends Controller
         return response()->json(['data' => $gateways]);
     }
 
-    public function updateGateway(Request $request, string $provider): JsonResponse
+    public function updateGateway(UpdateGatewayRequest $request, string $provider): JsonResponse
     {
         if ($provider !== 'stripe') {
             return response()->json(['message' => 'Unsupported payment gateway provider.'], Response::HTTP_NOT_FOUND);
         }
 
-        $validated = $request->validate([
-            'display_name' => ['sometimes', 'string', 'max:100'],
-            'is_active' => ['sometimes', 'boolean'],
-            'is_test_mode' => ['sometimes', 'boolean'],
-            'publishable_key' => ['nullable', 'string', 'max:255'],
-            'secret_key' => ['nullable', 'string', 'max:255'],
-            'webhook_secret' => ['nullable', 'string', 'max:255'],
-        ]);
+        $validated = $request->validated();
 
         $gateway = PaymentGateway::firstOrNew(['provider' => 'stripe'], [
             'display_name' => 'Stripe (Test Mode)',
@@ -92,14 +88,9 @@ class PaymentController extends Controller
         ]);
     }
 
-    public function checkout(Request $request): JsonResponse
+    public function checkout(CheckoutRequest $request): JsonResponse
     {
-        $validated = $request->validate([
-            'organization_id' => ['required', 'integer', 'exists:organizations,id'],
-            'package_id' => ['required', 'integer', 'exists:packages,id'],
-            'success_url' => ['nullable', 'url', 'max:500'],
-            'cancel_url' => ['nullable', 'url', 'max:500'],
-        ]);
+        $validated = $request->validated();
 
         $organization = Organization::findOrFail($validated['organization_id']);
         if ($organization->status !== OrganizationStatus::ACTIVE) {
@@ -214,16 +205,9 @@ class PaymentController extends Controller
         ]);
     }
 
-    public function completePublicCheckout(Request $request, PackagePurchase $purchase): JsonResponse
+    public function completePublicCheckout(CompletePublicCheckoutRequest $request, PackagePurchase $purchase): JsonResponse
     {
-        $validated = $request->validate([
-            'session_id' => ['required', 'string'],
-            'customer_email' => ['required', 'email', 'max:255'],
-            'cardholder_name' => ['required', 'string', 'max:255'],
-            'card_number' => ['required', 'string', 'min:12', 'max:24'],
-            'card_expiry' => ['required', 'string', 'max:10'],
-            'card_cvc' => ['required', 'string', 'min:3', 'max:4'],
-        ]);
+        $validated = $request->validated();
 
         if ($purchase->stripe_checkout_session_id !== $validated['session_id']) {
             return response()->json([

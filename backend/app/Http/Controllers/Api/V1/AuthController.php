@@ -3,6 +3,10 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\V1\ConfirmTwoFactorRequest;
+use App\Http\Requests\Api\V1\DisableTwoFactorRequest;
+use App\Http\Requests\Api\V1\LoginRequest;
+use App\Http\Requests\Api\V1\VerifyTwoFactorRequest;
 use App\Models\User;
 use App\Services\AuditLogger;
 use App\Services\TotpService;
@@ -20,13 +24,9 @@ class AuthController extends Controller
         private readonly AuditLogger $audit,
     ) {}
 
-    public function login(Request $request): JsonResponse
+    public function login(LoginRequest $request): JsonResponse
     {
-        $validated = $request->validate([
-            'email' => ['required', 'email'],
-            'password' => ['required', 'string'],
-            'device_name' => ['nullable', 'string', 'max:100'],
-        ]);
+        $validated = $request->validated();
 
         $user = User::where('email', $validated['email'])->first();
 
@@ -59,12 +59,9 @@ class AuthController extends Controller
         return $this->issueTokenResponse($user, $validated['device_name'] ?? 'admin-panel', $request);
     }
 
-    public function verifyTwoFactor(Request $request): JsonResponse
+    public function verifyTwoFactor(VerifyTwoFactorRequest $request): JsonResponse
     {
-        $validated = $request->validate([
-            'challenge_token' => ['required', 'string'],
-            'code' => ['required', 'string'],
-        ]);
+        $validated = $request->validated();
 
         $challenge = Cache::get("2fa_challenge:{$validated['challenge_token']}");
         if (! is_array($challenge) || empty($challenge['user_id'])) {
@@ -147,11 +144,9 @@ class AuthController extends Controller
         ]);
     }
 
-    public function confirmTwoFactor(Request $request): JsonResponse
+    public function confirmTwoFactor(ConfirmTwoFactorRequest $request): JsonResponse
     {
-        $validated = $request->validate([
-            'code' => ['required', 'string'],
-        ]);
+        $validated = $request->validated();
 
         /** @var User $user */
         $user = $request->user();
@@ -176,11 +171,9 @@ class AuthController extends Controller
         ]);
     }
 
-    public function disableTwoFactor(Request $request): JsonResponse
+    public function disableTwoFactor(DisableTwoFactorRequest $request): JsonResponse
     {
-        $validated = $request->validate([
-            'password' => ['required', 'string'],
-        ]);
+        $validated = $request->validated();
 
         /** @var User $user */
         $user = $request->user();

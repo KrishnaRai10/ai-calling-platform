@@ -2,13 +2,13 @@
 
 namespace App\Http\Controllers\Api\V1;
 
-use App\Enums\AdminRole;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Api\V1\StoreStaffRequest;
+use App\Http\Requests\Api\V1\UpdateStaffRequest;
 use App\Models\User;
 use App\Services\AuditLogger;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Validation\Rule;
 use Symfony\Component\HttpFoundation\Response;
 
 class StaffController extends Controller
@@ -42,15 +42,9 @@ class StaffController extends Controller
         return response()->json($query->latest('id')->paginate($perPage));
     }
 
-    public function store(Request $request): JsonResponse
+    public function store(StoreStaffRequest $request): JsonResponse
     {
-        $validated = $request->validate([
-            'name' => ['required', 'string', 'max:255'],
-            'email' => ['required', 'email', 'max:255', 'unique:users,email'],
-            'password' => ['required', 'string', 'min:8'],
-            'role' => ['required', Rule::enum(AdminRole::class)],
-            'is_active' => ['sometimes', 'boolean'],
-        ]);
+        $validated = $request->validated();
 
         $staff = User::create([
             'name' => $validated['name'],
@@ -65,15 +59,9 @@ class StaffController extends Controller
         return response()->json(['data' => $staff], Response::HTTP_CREATED);
     }
 
-    public function update(Request $request, User $staff): JsonResponse
+    public function update(UpdateStaffRequest $request, User $staff): JsonResponse
     {
-        $validated = $request->validate([
-            'name' => ['sometimes', 'string', 'max:255'],
-            'email' => ['sometimes', 'email', 'max:255', Rule::unique('users', 'email')->ignore($staff->id)],
-            'password' => ['sometimes', 'string', 'min:8'],
-            'role' => ['sometimes', Rule::enum(AdminRole::class)],
-            'is_active' => ['sometimes', 'boolean'],
-        ]);
+        $validated = $request->validated();
 
         $old = $staff->only(['name', 'email', 'role', 'is_active']);
         $staff->update($validated);
