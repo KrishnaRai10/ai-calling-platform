@@ -247,6 +247,11 @@ class CampaignController extends Controller
         $updated = DB::transaction(function () use ($campaign): Campaign {
             $locked = Campaign::lockForUpdate()->findOrFail($campaign->id);
 
+            // If already completed or stopped, do nothing and return the locked model
+            if (in_array($locked->status, [CampaignStatus::COMPLETED, CampaignStatus::STOPPED], true)) {
+                return $locked;
+            }
+            // Still reject invalid pre-start states (e.g., DRAFT) with 422
             if ($locked->status !== CampaignStatus::RUNNING) {
                 throw ValidationException::withMessages([
                     'status' => ['Only a running campaign can be paused.'],
