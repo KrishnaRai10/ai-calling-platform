@@ -20,6 +20,10 @@ class DialCampaignContactJob implements ShouldQueue
 
     public function handle(FakeDialerService $dialer): void
     {
+        //for testing purposes, we can simulate a delay to mimic the time taken for a call to complete. This is useful for testing the behavior of the system when calls are in progress.
+//         if (app()->environment('local')) {
+//     sleep(1); // Simulates a 3-second call duration so you can interact with the UI
+// }
         $contact = CampaignContact::find($this->campaignContactId);
         if (! $contact) {
             return;
