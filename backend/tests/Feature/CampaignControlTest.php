@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Enums\CampaignContactStatus;
 use App\Enums\CampaignStatus;
 use App\Models\User;
 use App\Models\Agent;
@@ -84,25 +85,26 @@ $this->organization = Organization::create([
         ]);
     }
 
-    public function test_pausing_an_already_completed_campaign_does_not_throw_error(): void
+  public function test_pausing_an_already_completed_campaign_does_not_throw_error(): void
     {
         $campaign = Campaign::create([
-    'organization_id' => $this->organization->id,
-    'agent_id' => $this->agent->id,
-    'created_by_user_id' => $this->user->id,
-    'name' => 'Q4 Outreach',
-    'outbound_number' => '+15551234567',
-    'status' => CampaignStatus::RUNNING,
-    'concurrency_limit' => 2,
-    'total_contacts' => 10,
-]);
+            'organization_id' => $this->organization->id,
+            'agent_id' => $this->agent->id,
+            'created_by_user_id' => $this->user->id,
+            'name' => 'Q4 Outreach',
+            'outbound_number' => '+15551234567',
+            'status' => CampaignStatus::COMPLETED,
+            'concurrency_limit' => 2,
+            'total_contacts' => 10,
+            'completed_at' => now(),
+        ]);
 
         // Simulates clicking Pause on a stale frontend right after the background job finishes
         $response = $this->actingAs($this->user, 'sanctum')
             ->postJson("/api/v1/campaigns/{$campaign->id}/pause");
 
         $response->assertStatus(200)
-            ->assertJsonPath('data.status', 'completed');
+            ->assertJsonPath('data.status', CampaignStatus::COMPLETED->value);
 
         // Ensure status remained 'completed' and was not overwritten to 'paused'
         $this->assertDatabaseHas('campaigns', [
@@ -129,7 +131,7 @@ $this->organization = Organization::create([
     'organization_id' => $this->organization->id,
     'phone_number' => '+15550000001',
     'name' => 'John Doe',
-    'status' => 'ended',
+    'status' => CampaignContactStatus::ENDED,
 ]);
 
 $pendingContact = CampaignContact::create([
@@ -137,7 +139,7 @@ $pendingContact = CampaignContact::create([
     'organization_id' => $this->organization->id,
     'phone_number' => '+15550000002',
     'name' => 'Jane Doe',
-    'status' => 'pending',
+    'status' => CampaignContactStatus::PENDING,
 ]);
 
         $response = $this->actingAs($this->user, 'sanctum')

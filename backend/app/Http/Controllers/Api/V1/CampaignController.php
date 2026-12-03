@@ -23,6 +23,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
@@ -248,7 +249,20 @@ class CampaignController extends Controller
             $locked = Campaign::lockForUpdate()->findOrFail($campaign->id);
 
             // If already completed or stopped, do nothing and return the locked model
-            if (in_array($locked->status, [CampaignStatus::COMPLETED, CampaignStatus::STOPPED], true)) {
+Log::info('CampaignController@pause: checking status', [
+    'campaign_id' => $locked->id,
+    'current_status' => $locked->status?->value,
+    'allowed_terminal_statuses' => [
+        CampaignStatus::PAUSED->value,
+        CampaignStatus::COMPLETED->value,
+        CampaignStatus::STOPPED->value,
+    ],
+]);
+            if (in_array($locked->status, [
+                CampaignStatus::PAUSED,
+                CampaignStatus::COMPLETED,
+                CampaignStatus::STOPPED,
+            ], true)) {
                 return $locked;
             }
             // Still reject invalid pre-start states (e.g., DRAFT) with 422
