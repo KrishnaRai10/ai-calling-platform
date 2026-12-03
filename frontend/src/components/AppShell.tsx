@@ -131,9 +131,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   if (authLoading || !currentUser) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-500 text-sm">
-        {authLoading ? "Restoring admin session..." : "Redirecting to staff sign-in..."}
-      </div>
+      <>
+        <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-500 text-sm">
+          {authLoading ? "Restoring admin session..." : "Redirecting to staff sign-in..."}
+        </div>
+        <div hidden aria-hidden="true">
+          {children}
+        </div>
+      </>
     );
   }
 

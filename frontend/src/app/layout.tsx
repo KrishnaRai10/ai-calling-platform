@@ -31,7 +31,6 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     >
       <body className="min-h-full flex flex-col">
         <ToastProvider>
-          <PlatformProvider>
             <Suspense
               fallback={
                 <div className="min-h-screen flex items-center justify-center text-xs text-slate-500">
@@ -39,9 +38,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
                 </div>
               }
             >
-              <AppShell>{children}</AppShell>
+              <PlatformProvider>
+                <AppShell>{children}</AppShell>
+              </PlatformProvider>
             </Suspense>
-          </PlatformProvider>
         </ToastProvider>
       </body>
     </html>

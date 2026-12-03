@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Activity,
@@ -271,7 +271,13 @@ export default function DashboardPage() {
             )}
           </div>
           {canViewFinancials ? (
-            <RevenueCostChart data={metrics.monthlySeries} />
+           <Suspense
+    fallback={
+      <div className="h-64 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800/60" />
+    }
+  >
+    <RevenueCostChart data={metrics.monthlySeries} />
+  </Suspense>
           ) : (
             <div className="flex h-64 flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center p-6">
               <Lock className="h-6 w-6 text-slate-400 mb-2" />

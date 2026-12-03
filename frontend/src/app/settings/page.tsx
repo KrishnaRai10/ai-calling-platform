@@ -1,7 +1,8 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import { Check, KeyRound, Server, ShieldCheck, X } from "lucide-react";
+import { Modal } from "@/components/Modal";
 import { RoleBadge } from "@/components/StatusBadge";
 import { useToast } from "@/components/ToastProvider";
 import { hasPermission, ROLE_LABELS } from "@/lib/rbac";
@@ -25,8 +26,18 @@ const PERMISSION_ROWS: { label: string; permission: Permission }[] = [
 ];
 
 export default function SettingsPage() {
-  const { currentUser, toggleOwn2fa } = usePlatform();
+  const { currentUser, setup2fa, confirm2fa, disable2fa } = usePlatform();
   const { notify } = useToast();
+
+  const [setupData, setSetupData] = useState<{
+    secret: string;
+    provisioning_uri: string;
+    recovery_codes: string[];
+  } | null>(null);
+  const [confirmCode, setConfirmCode] = useState("");
+  const [disableModalOpen, setDisableModalOpen] = useState(false);
+  const [disablePassword, setDisablePassword] = useState("Password123!");
+  const [busy, setBusy] = useState(false);
 
   if (!currentUser) return null;
 
@@ -85,26 +96,29 @@ export default function SettingsPage() {
             </div>
             <button
               type="button"
+              disabled={busy}
               onClick={async () => {
-                const next = !currentUser.two_factor_enabled;
+                if (currentUser.two_factor_enabled) {
+                  setDisableModalOpen(true);
+                  return;
+                }
+                setBusy(true);
                 try {
-                  await toggleOwn2fa(next);
-                  notify({
-                    title: next ? "2FA setup initiated" : "2FA disabled",
-                    description: next
-                      ? "TOTP secret generated on backend. Complete confirmation to enforce at login."
-                      : "Your account no longer requires a TOTP code at sign-in.",
-                    variant: next ? "success" : "info",
-                  });
+                  const data = await setup2fa();
+                  setSetupData(data);
+                  setConfirmCode("");
                 } catch (err) {
                   notify({
-                    title: "2FA update failed",
-                    description: err instanceof Error ? err.message : "Could not update 2FA.",
+                    title: "2FA setup failed",
+                    description:
+                      err instanceof Error ? err.message : "Could not initiate 2FA setup.",
                     variant: "error",
                   });
+                } finally {
+                  setBusy(false);
                 }
               }}
-              className={`shrink-0 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+              className={`shrink-0 rounded-xl px-3.5 py-2 text-xs font-semibold transition disabled:opacity-60 ${
                 currentUser.two_factor_enabled
                   ? "border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
                   : "bg-indigo-600 text-white hover:bg-indigo-700"
@@ -197,6 +211,171 @@ export default function SettingsPage() {
           </table>
         </div>
       </div>
+
+      {/* Confirm 2FA Setup Modal */}
+      <Modal
+        open={Boolean(setupData)}
+        onClose={() => setSetupData(null)}
+        title="Confirm Two-Factor Authentication"
+        subtitle="Add this TOTP secret to your authenticator app, then enter the 6-digit code to enable 2FA."
+      >
+        {setupData && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setBusy(true);
+              try {
+                await confirm2fa(confirmCode.trim());
+                setSetupData(null);
+                setConfirmCode("");
+                notify({
+                  title: "2FA Enabled",
+                  description:
+                    "Two-factor authentication is now active for your account.",
+                  variant: "success",
+                });
+              } catch (err) {
+                notify({
+                  title: "Invalid verification code",
+                  description:
+                    err instanceof Error
+                      ? err.message
+                      : "Please check your authenticator app and try again.",
+                  variant: "error",
+                });
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className="space-y-4 text-xs"
+          >
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3.5 space-y-2">
+              <p className="font-semibold text-slate-700 dark:text-slate-200">
+                Authenticator Secret Key
+              </p>
+              <code className="block rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3 py-2 font-mono text-xs select-all">
+                {setupData.secret}
+              </code>
+              <p className="text-[11px] text-slate-500 break-all">
+                URI: <span className="font-mono">{setupData.provisioning_uri}</span>
+              </p>
+            </div>
+
+            {setupData.recovery_codes.length > 0 && (
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3.5 space-y-1.5">
+                <p className="font-semibold text-slate-700 dark:text-slate-200">
+                  Recovery Codes (save these securely)
+                </p>
+                <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
+                  {setupData.recovery_codes.map((code) => (
+                    <span
+                      key={code}
+                      className="rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-2 py-1"
+                    >
+                      {code}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-medium mb-1">
+                6-Digit Authenticator Code
+              </label>
+              <input
+                type="text"
+                required
+                value={confirmCode}
+                onChange={(e) => setConfirmCode(e.target.value)}
+                placeholder="123456"
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono text-xs"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSetupData(null)}
+                className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded-xl bg-indigo-600 px-4 py-2 font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+              >
+                {busy ? "Verifying..." : "Confirm & Enable 2FA"}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Disable 2FA Modal */}
+      <Modal
+        open={disableModalOpen}
+        onClose={() => setDisableModalOpen(false)}
+        title="Disable Two-Factor Authentication"
+        subtitle="Enter your account password to confirm disabling 2FA."
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setBusy(true);
+            try {
+              await disable2fa(disablePassword);
+              setDisableModalOpen(false);
+              notify({
+                title: "2FA Disabled",
+                description:
+                  "Your account no longer requires a TOTP code at sign-in.",
+                variant: "info",
+              });
+            } catch (err) {
+              notify({
+                title: "Failed to disable 2FA",
+                description:
+                  err instanceof Error ? err.message : "Incorrect password.",
+                variant: "error",
+              });
+            } finally {
+              setBusy(false);
+            }
+          }}
+          className="space-y-4 text-xs"
+        >
+          <div>
+            <label className="block text-xs font-medium mb-1">
+              Current Password
+            </label>
+            <input
+              type="password"
+              required
+              value={disablePassword}
+              onChange={(e) => setDisablePassword(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setDisableModalOpen(false)}
+              className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={busy}
+              className="rounded-xl bg-rose-600 px-4 py-2 font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
+            >
+              {busy ? "Disabling..." : "Disable 2FA"}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }
