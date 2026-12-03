@@ -125,9 +125,21 @@ class CampaignReportExporterService
         ];
 
         foreach ($customKeys as $key) {
-            $base[] = (string) ($custom[$key] ?? '');
-        }
+        $base[] = $this->stringifyCell($custom[$key] ?? '');
+    }
 
         return $base;
     }
+    private function stringifyCell(mixed $value): string
+{
+    if ($value === null) {
+        return '';
+    }
+
+    if (is_array($value) || is_object($value)) {
+        return json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '';
+    }
+
+    return (string) $value;
+}
 }
